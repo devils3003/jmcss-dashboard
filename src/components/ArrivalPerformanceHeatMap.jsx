@@ -1,9 +1,24 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '../supabaseClient';
 
+function getCurrentWeekMonday() {
+  const today = new Date();
+  const day = today.getDay(); // 0 = Sun, 1 = Mon, ..., 6 = Sat
+  const diffToMonday = day === 0 ? -6 : 1 - day;
+
+  const monday = new Date(today);
+  monday.setDate(today.getDate() + diffToMonday);
+
+  const year = monday.getFullYear();
+  const month = String(monday.getMonth() + 1).padStart(2, '0');
+  const date = String(monday.getDate()).padStart(2, '0');
+
+  return `${year}-${month}-${date}`;
+}
+
 export default function ArrivalPerformanceHeatMap() {
   const [shiftMode, setShiftMode] = useState('AM'); // 'AM' | 'PM'
-  const [weekStartDate, setWeekStartDate] = useState('2026-10-26');
+  const [weekStartDate, setWeekStartDate] = useState(() => getCurrentWeekMonday());
   const [heatmapData, setHeatmapData] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
