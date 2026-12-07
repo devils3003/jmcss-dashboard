@@ -3,6 +3,7 @@ import { useSearchParams, Link } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 import RunCountsUploader from '../components/RunCountsUploader';
 import RunsUploader from '../components/RunsUploader';
+import FieldTripUploader from '../components/FieldTripUploader';
 
 export default function AdminPage() {
     const [searchParams, setSearchParams] = useSearchParams();
@@ -304,6 +305,7 @@ export default function AdminPage() {
                         <div className="flex flex-wrap justify-center gap-6">
                             <RunCountsUploader onUploadComplete={() => console.log('Run counts updated successfully')} />
                             <RunsUploader onUploadComplete={() => console.log('Runs table updated successfully')} />
+                            <FieldTripUploader onUploadComplete={() => console.log('Field trips updated successfully')} />
                         </div>
                     </div>
                 )}

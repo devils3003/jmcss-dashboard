@@ -3,6 +3,7 @@ import { useSearchParams, Link } from 'react-router-dom';
 import AbsenceForm from '../AbsenceForm';
 import AbsenceReport from '../components/AbsenceReport';
 import StipendTracker from '../components/StipendTracker';
+import FieldTripInvoiceGenerator from '../components/FieldTripInvoiceGenerator';
 
 export default function StaffPage() {
     const [searchParams, setSearchParams] = useSearchParams();
@@ -12,6 +13,7 @@ export default function StaffPage() {
         { id: 'log', label: 'Log Absence & Split Coverage' },
         { id: 'report', label: 'Absenteeism Report' },
         { id: 'stipends', label: 'Stipend & Hourly Tracker' },
+        { id: 'invoices', label: 'Field Trip Invoicing' },
     ];
 
     return (
@@ -46,6 +48,7 @@ export default function StaffPage() {
                 {activeTab === 'log' && <AbsenceForm />}
                 {activeTab === 'report' && <AbsenceReport />}
                 {activeTab === 'stipends' && <StipendTracker />}
+                {activeTab === 'invoices' && <FieldTripInvoiceGenerator />}
             </div>
         </div>
     );
