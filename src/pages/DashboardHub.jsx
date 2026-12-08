@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
@@ -71,7 +71,9 @@ export default function DashboardHub() {
             ),
         },
     ];
-
+    useEffect(() => {
+        document.title = 'JMCSS Transportation Command Hub';
+    }, []);
     return (
         <div className="min-h-[calc(100vh-4rem)] bg-[#0f172a] text-slate-100 px-6 py-10">
             <div className="max-w-6xl mx-auto">
