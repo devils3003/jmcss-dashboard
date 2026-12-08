@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import AbsenceForm from '../AbsenceForm';
 import AbsenceReport from '../components/AbsenceReport';
@@ -15,7 +15,9 @@ export default function StaffPage() {
         { id: 'stipends', label: 'Stipend & Hourly Tracker' },
         { id: 'invoices', label: 'Field Trip Invoicing' },
     ];
-
+    useEffect(() => {
+        document.title = 'Staff, Absenteeism & Stipends';
+    }, []);
     return (
         <div className="min-h-[calc(100vh-4rem)] bg-[#0f172a] text-slate-100 px-6 py-8">
             <div className="max-w-7xl mx-auto">

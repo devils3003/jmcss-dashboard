@@ -81,7 +81,9 @@ export default function AdminPage() {
 
         if (!error) fetchStaff();
     };
-
+    useEffect(() => {
+        document.title = 'Admin & Data Maintenance';
+    }, []);
     const filteredStaff = staffList.filter((s) =>
         `${s['First Name'] || ''} ${s['Last Name'] || ''} ${s['Staff ID'] || ''}`
             .toLowerCase()
