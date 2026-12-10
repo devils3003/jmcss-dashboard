@@ -1,9 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 import RunCountsUploader from '../components/RunCountsUploader';
 import RunsUploader from '../components/RunsUploader';
 import FieldTripUploader from '../components/FieldTripUploader';
+import SchoolInfoUploader from '../components/SchoolInfoUploader';
+
 
 export default function AdminPage() {
     const [searchParams, setSearchParams] = useSearchParams();
@@ -47,7 +49,7 @@ export default function AdminPage() {
     const tabs = [
         { id: 'employees', label: 'Employee Roster' },
         { id: 'mckinney', label: 'McKinney-Vento Roster' },
-        { id: 'schools', label: 'School Bell Times' },
+        { id: 'schoolInfoUploader', label: 'School Info Uploader' },
         { id: 'cleanup', label: 'Data Cleanup' },
     ];
 
@@ -314,8 +316,8 @@ export default function AdminPage() {
                                 key={tab.id}
                                 onClick={() => setSearchParams({ tab: tab.id })}
                                 className={`px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${activeTab === tab.id
-                                        ? 'bg-amber-600 text-white shadow'
-                                        : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                                    ? 'bg-amber-600 text-white shadow'
+                                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
                                     }`}
                             >
                                 {tab.label}
@@ -336,8 +338,8 @@ export default function AdminPage() {
                             {statusMsg && (
                                 <div
                                     className={`mb-4 p-3 rounded-lg text-xs font-medium ${statusMsg.type === 'error'
-                                            ? 'bg-red-500/10 text-red-400 border border-red-500/30'
-                                            : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                                        ? 'bg-red-500/10 text-red-400 border border-red-500/30'
+                                        : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
                                         }`}
                                 >
                                     {statusMsg.text}
@@ -470,8 +472,8 @@ export default function AdminPage() {
                                                         <td className="py-2.5 px-3">
                                                             <span
                                                                 className={`text-xs px-2 py-0.5 rounded-full font-medium ${isActive
-                                                                        ? 'bg-emerald-500/10 text-emerald-400'
-                                                                        : 'bg-slate-800 text-slate-400'
+                                                                    ? 'bg-emerald-500/10 text-emerald-400'
+                                                                    : 'bg-slate-800 text-slate-400'
                                                                     }`}
                                                             >
                                                                 {isActive ? 'Yes' : 'No'}
@@ -516,8 +518,8 @@ export default function AdminPage() {
                             {mvStatusMsg && (
                                 <div
                                     className={`mb-4 p-3 rounded-lg text-xs font-medium ${mvStatusMsg.type === 'error'
-                                            ? 'bg-red-500/10 text-red-400 border border-red-500/30'
-                                            : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                                        ? 'bg-red-500/10 text-red-400 border border-red-500/30'
+                                        : 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
                                         }`}
                                 >
                                     {mvStatusMsg.text}
@@ -685,8 +687,8 @@ export default function AdminPage() {
                                                                 onClick={() => handleToggleMvZone(st)}
                                                                 title="Click to toggle Out-of-Zone / In-Zone"
                                                                 className={`text-xs px-2.5 py-0.5 rounded-full font-semibold cursor-pointer transition-colors ${isOutOfZone
-                                                                        ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30'
-                                                                        : 'bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25'
+                                                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30'
+                                                                    : 'bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25'
                                                                     }`}
                                                             >
                                                                 {st.zone_status}
@@ -695,8 +697,8 @@ export default function AdminPage() {
                                                         <td className="py-2.5 px-3">
                                                             <span
                                                                 className={`text-xs px-2 py-0.5 rounded-full font-medium ${st.active
-                                                                        ? 'bg-emerald-500/10 text-emerald-400'
-                                                                        : 'bg-slate-800 text-slate-400'
+                                                                    ? 'bg-emerald-500/10 text-emerald-400'
+                                                                    : 'bg-slate-800 text-slate-400'
                                                                     }`}
                                                             >
                                                                 {st.active ? 'Active' : 'Inactive'}
@@ -867,15 +869,11 @@ export default function AdminPage() {
                     </div>
                 )}
 
-                {/* SCHOOL BELL TIMES TAB */}
-                {activeTab === 'schools' && (
-                    <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-8 text-center">
-                        <h2 className="text-lg font-bold text-white">School Bell & Dismissal Schedule Editor</h2>
-                        <p className="text-sm text-slate-400 mt-1">
-                            Ready to connect to <code className="text-amber-400">school_info</code>.
-                        </p>
-                    </div>
+                {/* SCHOOL INFO UPLOADER TAB */}
+                {activeTab === 'schoolInfoUploader' && (
+                    <SchoolInfoUploader onUploadComplete={() => console.log('School info updated successfully')} />
                 )}
+
 
                 {/* DATA CLEANUP TAB */}
                 {activeTab === 'cleanup' && (

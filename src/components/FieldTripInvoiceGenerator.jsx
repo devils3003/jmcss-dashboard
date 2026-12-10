@@ -45,6 +45,12 @@ function formatCurrency(val) {
     });
 }
 
+function getRowLineTotal(row) {
+    const hrs = Number(row.time_hrs || 0);
+    const rate = Number(row.rate_hr || 0);
+    return row.total !== null && row.total !== undefined ? Number(row.total) : hrs * rate;
+}
+
 function getMonthRange(yearMonth) {
     const [year, month] = yearMonth.split('-').map(Number);
     const startDate = `${year}-${String(month).padStart(2, '0')}-01`;
@@ -54,7 +60,58 @@ function getMonthRange(yearMonth) {
     return { startDate, endDate, periodLabel };
 }
 
-function buildSchoolPacket(schoolName, rows) {
+function normalizeSchoolKey(val) {
+    if (!val) return '';
+    return String(val)
+        .toLowerCase()
+        .replace(/\b(es|ms|hs|as|elementary|middle|high|school|academy|center)\b/g, '')
+        .replace(/[^a-z0-9]/g, '')
+        .trim();
+}
+
+function findSchoolRecord(schoolInfoList, tripSchoolValue) {
+    if (!tripSchoolValue || !schoolInfoList || schoolInfoList.length === 0) return null;
+    const raw = String(tripSchoolValue).trim();
+    const rawLower = raw.toLowerCase();
+
+    // 1. Exact match on school_number, alternate_id, or school_name
+    const exactMatch = schoolInfoList.find(
+        (s) =>
+            String(s.school_number || '').trim().toLowerCase() === rawLower ||
+            String(s.alternate_id || '').trim().toLowerCase() === rawLower ||
+            String(s.school_name || '').trim().toLowerCase() === rawLower
+    );
+    if (exactMatch) return exactMatch;
+
+    // 2. Normalized fallback (handles e.g. "Andrew Jackson Elementary ES" vs "Andrew Jackson Elementary")
+    const targetNorm = normalizeSchoolKey(raw);
+    if (!targetNorm) return null;
+
+    return (
+        schoolInfoList.find((s) => normalizeSchoolKey(s.school_name) === targetNorm) ||
+        null
+    );
+}
+
+function formatSchoolAddress(schoolRecord) {
+    if (!schoolRecord) return '';
+    const streetLine = [schoolRecord.street_number, schoolRecord.street_name]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+    const cityStateZip = [
+        schoolRecord.province ? 'Jackson,' : '',
+        schoolRecord.province,
+        schoolRecord.postal_code,
+    ]
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+
+    return [streetLine, cityStateZip].filter(Boolean).join(', ');
+}
+
+function buildSchoolPacket(schoolName, rows, schoolDetails = null) {
     const tripMap = new Map();
     let totalHours = 0;
     let grandTotal = 0;
@@ -62,8 +119,7 @@ function buildSchoolPacket(schoolName, rows) {
     const normalizedRows = rows.map((row) => {
         const hrs = Number(row.time_hrs || 0);
         const rate = Number(row.rate_hr || 0);
-        const lineTotal =
-            row.total !== null && row.total !== undefined ? Number(row.total) : hrs * rate;
+        const lineTotal = getRowLineTotal(row);
 
         totalHours += hrs;
         grandTotal += lineTotal;
@@ -91,6 +147,7 @@ function buildSchoolPacket(schoolName, rows) {
 
     return {
         school: schoolName,
+        schoolDetails,
         rows: normalizedRows,
         tripBlocks: Array.from(tripMap.values()),
         totalHours,
@@ -100,6 +157,7 @@ function buildSchoolPacket(schoolName, rows) {
 
 export default function FieldTripInvoiceGenerator() {
     const [entries, setEntries] = useState([]);
+    const [schoolInfoList, setSchoolInfoList] = useState([]);
     const [loading, setLoading] = useState(true);
     const [errorMsg, setErrorMsg] = useState(null);
 
@@ -107,7 +165,7 @@ export default function FieldTripInvoiceGenerator() {
     const [selectedMonth, setSelectedMonth] = useState('2026-09');
     const [bulkAllSchools, setBulkAllSchools] = useState(false);
 
-    // Editable invoice header fields (ready to wire to school_info later)
+    // Editable invoice header fields (attnContact overrides book_keeper when filled)
     const [invoiceNumber, setInvoiceNumber] = useState('');
     const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
     const [attnContact, setAttnContact] = useState('');
@@ -116,27 +174,43 @@ export default function FieldTripInvoiceGenerator() {
 
     useEffect(() => {
         let active = true;
-        async function loadEntries() {
+        async function loadData() {
             setLoading(true);
             setErrorMsg(null);
-            const { data, error } = await supabase
-                .from('field_trip_entries')
-                .select('*')
-                .order('trip_date', { ascending: true })
-                .order('req_num', { ascending: true });
+
+            const [entriesRes, schoolsRes] = await Promise.all([
+                supabase
+                    .from('field_trip_entries')
+                    .select('*')
+                    .order('trip_date', { ascending: true })
+                    .order('req_num', { ascending: true }),
+                supabase
+                    .from('school_info')
+                    .select('*')
+                    .order('school_name', { ascending: true }),
+            ]);
 
             if (!active) return;
-            if (error) {
-                setErrorMsg(error.message);
+
+            if (entriesRes.error) {
+                setErrorMsg(entriesRes.error.message);
             } else {
-                const rows = data || [];
+                const rows = entriesRes.data || [];
                 setEntries(rows);
-                const firstSchool = rows.find((r) => r.school)?.school || '';
+                const firstSchool =
+                    rows.find((r) => r.school && getRowLineTotal(r) > 0)?.school ||
+                    rows.find((r) => r.school)?.school ||
+                    '';
                 setSelectedSchool((prev) => prev || firstSchool);
             }
+
+            if (!schoolsRes.error && schoolsRes.data) {
+                setSchoolInfoList(schoolsRes.data);
+            }
+
             setLoading(false);
         }
-        loadEntries();
+        loadData();
         return () => {
             active = false;
         };
@@ -162,10 +236,15 @@ export default function FieldTripInvoiceGenerator() {
         [selectedMonth]
     );
 
+    // Exclude $0 entries from invoicing while keeping records intact in Supabase
     const monthRows = useMemo(() => {
         if (!selectedMonth) return [];
         return entries.filter(
-            (r) => r.trip_date && r.trip_date >= startDate && r.trip_date <= endDate
+            (r) =>
+                r.trip_date &&
+                r.trip_date >= startDate &&
+                r.trip_date <= endDate &&
+                getRowLineTotal(r) > 0
         );
     }, [entries, selectedMonth, startDate, endDate]);
 
@@ -181,13 +260,27 @@ export default function FieldTripInvoiceGenerator() {
             });
             return Array.from(bySchool.entries())
                 .sort(([a], [b]) => a.localeCompare(b))
-                .map(([schoolName, rows]) => buildSchoolPacket(schoolName, rows));
+                .map(([schoolName, rows]) =>
+                    buildSchoolPacket(
+                        schoolName,
+                        rows,
+                        findSchoolRecord(schoolInfoList, schoolName)
+                    )
+                )
+                .filter((pkt) => pkt.rows.length > 0);
         }
 
         if (!selectedSchool) return [];
         const singleSchoolRows = monthRows.filter((r) => r.school === selectedSchool);
-        return [buildSchoolPacket(selectedSchool, singleSchoolRows)];
-    }, [bulkAllSchools, monthRows, selectedSchool]);
+        if (singleSchoolRows.length === 0) return [];
+        return [
+            buildSchoolPacket(
+                selectedSchool,
+                singleSchoolRows,
+                findSchoolRecord(schoolInfoList, selectedSchool)
+            ),
+        ];
+    }, [bulkAllSchools, monthRows, selectedSchool, schoolInfoList]);
 
     const summaryStats = useMemo(() => {
         let lineCount = 0;
@@ -217,12 +310,20 @@ export default function FieldTripInvoiceGenerator() {
     };
 
     const handleExportCsv = () => {
-        const exportRows = packetsToRender.flatMap((pkt) => pkt.rows);
+        const exportRows = packetsToRender.flatMap((pkt) =>
+            pkt.rows.map((r) => ({
+                ...r,
+                _schoolDetails: pkt.schoolDetails,
+            }))
+        );
         if (!exportRows.length) return;
         const headers = [
             'invoice_number',
             'invoice_date',
             'school',
+            'school_address',
+            'school_phone',
+            'book_keeper',
             'trip_date',
             'req_num',
             'description',
@@ -242,7 +343,10 @@ export default function FieldTripInvoiceGenerator() {
                 [
                     invoiceNumber,
                     invoiceDate,
-                    r.school,
+                    r._schoolDetails?.school_name || r.school,
+                    formatSchoolAddress(r._schoolDetails),
+                    r._schoolDetails?.phone || '',
+                    attnContact || r._schoolDetails?.book_keeper || '',
                     r.trip_date,
                     r.req_num,
                     r.description,
@@ -323,8 +427,8 @@ export default function FieldTripInvoiceGenerator() {
                         <h2 className="text-lg font-semibold">Monthly School Field Trip Invoice</h2>
                         <p className="text-sm text-slate-400">
                             {bulkAllSchools
-                                ? `Bulk mode active: generating invoices for all schools in ${selectedMonth}.`
-                                : 'Select a school and billing month to generate the 2-page printable invoice and trip backup.'}
+                                ? `Bulk mode active: generating billable invoices for all schools in ${selectedMonth} ($0 entries excluded).`
+                                : 'Select a school and billing month to generate the 2-page printable invoice and trip backup ($0 entries excluded).'}
                         </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -419,12 +523,14 @@ export default function FieldTripInvoiceGenerator() {
                     </div>
 
                     <div>
-                        <label className="block text-xs font-medium text-slate-300 mb-1">Bill To ATTN</label>
+                        <label className="block text-xs font-medium text-slate-300 mb-1">
+                            ATTN / Bookkeeper Override
+                        </label>
                         <input
                             type="text"
                             value={attnContact}
                             onChange={(e) => setAttnContact(e.target.value)}
-                            placeholder="Optional contact"
+                            placeholder="Auto from school_info"
                             className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
                         />
                     </div>
@@ -455,7 +561,7 @@ export default function FieldTripInvoiceGenerator() {
                     <div>
                         {loading
                             ? 'Loading trips...'
-                            : `${packetsToRender.length} school packet(s) • ${summaryStats.lineCount} line item(s) across ${summaryStats.tripCount} trip(s) • Total: $${formatCurrency(summaryStats.totalAmount)}`}
+                            : `${packetsToRender.length} school packet(s) • ${summaryStats.lineCount} billable line item(s) across ${summaryStats.tripCount} trip(s) • Total: $${formatCurrency(summaryStats.totalAmount)}`}
                     </div>
                 </div>
 
@@ -473,279 +579,319 @@ export default function FieldTripInvoiceGenerator() {
             >
                 {packetsToRender.length === 0 ? (
                     <div className="p-8 text-center text-sm text-slate-500">
-                        No field trip entries found for {bulkAllSchools ? 'any school' : selectedSchool || 'this school'} in{' '}
+                        No billable field trip entries (&gt;$0.00) found for{' '}
+                        {bulkAllSchools ? 'any school' : selectedSchool || 'this school'} in{' '}
                         {selectedMonth}.
                     </div>
                 ) : (
-                    packetsToRender.map((pkt, pktIdx) => (
-                        <div
-                            key={pkt.school}
-                            className={pktIdx > 0 ? 'invoice-page-break border-t-4 border-slate-400' : ''}
-                        >
-                            {/* PAGE 1: INVOICE COVER SHEET */}
-                            <section className="p-6 print:p-2">
-                                <div className="flex items-start justify-between gap-6 border-b-2 border-slate-800 pb-4">
-                                    <div className="flex items-start gap-4">
-                                        <img
-                                            src="/jmcsslogo.png"
-                                            alt="Jackson-Madison County Schools Logo"
-                                            className="h-16 w-16 object-contain shrink-0"
-                                        />
-                                        <div className="text-xs leading-snug">
-                                            <div className="text-base font-bold text-slate-900">
-                                                Jackson-Madison County Schools
+                    packetsToRender.map((pkt, pktIdx) => {
+                        const info = pkt.schoolDetails;
+                        const displaySchoolName = info?.school_name || pkt.school;
+                        const formattedAddress = formatSchoolAddress(info);
+                        const phone = info?.phone || '';
+                        const effectiveAttn = attnContact.trim() || info?.book_keeper || '';
+
+                        return (
+                            <div
+                                key={pkt.school}
+                                className={
+                                    pktIdx > 0 ? 'invoice-page-break border-t-4 border-slate-400' : ''
+                                }
+                            >
+                                {/* PAGE 1: INVOICE COVER SHEET */}
+                                <section className="p-6 print:p-2">
+                                    <div className="flex items-start justify-between gap-6 border-b-2 border-slate-800 pb-4">
+                                        <div className="flex items-start gap-4">
+                                            <img
+                                                src="/jmcsslogo.png"
+                                                alt="Jackson-Madison County Schools Logo"
+                                                className="h-16 w-16 object-contain shrink-0"
+                                            />
+                                            <div className="text-xs leading-snug">
+                                                <div className="text-base font-bold text-slate-900">
+                                                    Jackson-Madison County Schools
+                                                </div>
+                                                <div className="font-semibold text-slate-800">
+                                                    Transportation Department
+                                                </div>
+                                                <div>59 Harts Bridge Road West</div>
+                                                <div>Jackson, TN 38301</div>
+                                                <div>Phone: (731) 988-3890</div>
                                             </div>
-                                            <div className="font-semibold text-slate-800">Transportation Department</div>
-                                            <div>59 Harts Bridge Road West</div>
-                                            <div>Jackson, TN 38301</div>
-                                            <div>Phone: (731) 988-3890</div>
+                                        </div>
+
+                                        <div className="w-56 shrink-0">
+                                            <div className="text-right text-2xl font-extrabold tracking-wide text-slate-900 mb-2">
+                                                INVOICE
+                                            </div>
+                                            <table className="w-full border-collapse border border-slate-400 text-xs">
+                                                <thead>
+                                                    <tr className="bg-slate-100">
+                                                        <th className="border border-slate-400 px-2 py-1 text-left font-semibold">
+                                                            INVOICE #
+                                                        </th>
+                                                        <th className="border border-slate-400 px-2 py-1 text-left font-semibold">
+                                                            DATE
+                                                        </th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    <tr>
+                                                        <td className="border border-slate-400 px-2 py-1.5 font-medium">
+                                                            {invoiceNumber || '—'}
+                                                        </td>
+                                                        <td className="border border-slate-400 px-2 py-1.5">
+                                                            {formatShortSlashDate(invoiceDate)}
+                                                        </td>
+                                                    </tr>
+                                                    <tr className="bg-slate-100">
+                                                        <th className="border border-slate-400 px-2 py-1 text-left font-semibold">
+                                                            CUSTOMER ID
+                                                        </th>
+                                                        <th className="border border-slate-400 px-2 py-1 text-left font-semibold">
+                                                            TERMS
+                                                        </th>
+                                                    </tr>
+                                                    <tr>
+                                                        <td className="border border-slate-400 px-2 py-1.5">
+                                                            {customerId || info?.school_number || '—'}
+                                                        </td>
+                                                        <td className="border border-slate-400 px-2 py-1.5">Net 30</td>
+                                                    </tr>
+                                                </tbody>
+                                            </table>
                                         </div>
                                     </div>
 
-                                    <div className="w-56 shrink-0">
-                                        <div className="text-right text-2xl font-extrabold tracking-wide text-slate-900 mb-2">
-                                            INVOICE
+                                    {/* BILL TO Block (Populated from school_info) */}
+                                    <div className="mt-4 mb-5 text-xs leading-relaxed">
+                                        <div className="font-bold uppercase tracking-wider text-slate-600 mb-1">
+                                            BILL TO
                                         </div>
-                                        <table className="w-full border-collapse border border-slate-400 text-xs">
-                                            <thead>
-                                                <tr className="bg-slate-100">
-                                                    <th className="border border-slate-400 px-2 py-1 text-left font-semibold">
-                                                        INVOICE #
-                                                    </th>
-                                                    <th className="border border-slate-400 px-2 py-1 text-left font-semibold">
-                                                        DATE
-                                                    </th>
-                                                </tr>
-                                            </thead>
+                                        <div className="text-sm font-bold uppercase text-slate-900">
+                                            {displaySchoolName}
+                                        </div>
+                                        {formattedAddress && (
+                                            <div className="uppercase text-slate-800">{formattedAddress}</div>
+                                        )}
+                                        {phone && (
+                                            <div className="text-slate-800">Phone: {phone}</div>
+                                        )}
+                                        {effectiveAttn && (
+                                            <div className="uppercase text-slate-800">
+                                                ATTN: {effectiveAttn}
+                                            </div>
+                                        )}
+                                        <div className="text-slate-600 mt-1">
+                                            Billing Period: {periodLabel}
+                                        </div>
+                                    </div>
+
+                                    {/* Main Line-Item Summary Table */}
+                                    <table className="w-full border-collapse border border-slate-400 text-xs">
+                                        <thead>
+                                            <tr className="bg-slate-200 text-slate-900">
+                                                <th className="border border-slate-400 px-3 py-2 text-left font-bold">
+                                                    DESCRIPTION
+                                                </th>
+                                                <th className="border border-slate-400 px-3 py-2 text-right font-bold w-20">
+                                                    HOURS
+                                                </th>
+                                                <th className="border border-slate-400 px-3 py-2 text-right font-bold w-24">
+                                                    RATE
+                                                </th>
+                                                <th className="border border-slate-400 px-3 py-2 text-right font-bold w-28">
+                                                    AMOUNT
+                                                </th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {pkt.rows.map((row) => {
+                                                const driverFirstLast = formatFirstLastDriver(row.driver);
+                                                const descText = `${formatInvoiceLineDate(row.trip_date)} - Trip #${row.req_num} - ${driverFirstLast}, bus ${row.veh_num}`;
+
+                                                return (
+                                                    <tr
+                                                        key={
+                                                            row.id ||
+                                                            `${row.req_num}-${row.veh_num}-${row.driver}`
+                                                        }
+                                                    >
+                                                        <td className="border border-slate-400 px-3 py-1.5">
+                                                            {descText}
+                                                        </td>
+                                                        <td className="border border-slate-400 px-3 py-1.5 text-right tabular-nums">
+                                                            {row.hrs}
+                                                        </td>
+                                                        <td className="border border-slate-400 px-3 py-1.5 text-right tabular-nums">
+                                                            {formatCurrency(row.rate)}
+                                                        </td>
+                                                        <td className="border border-slate-400 px-3 py-1.5 text-right tabular-nums">
+                                                            {formatCurrency(row.lineTotal)}
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
+
+                                    {/* Footer Note + Subtotal / Total Block */}
+                                    <div className="mt-5 flex items-start justify-between gap-6 text-xs">
+                                        <div className="w-[62%] space-y-2.5">
+                                            <div className="italic font-medium text-slate-800">
+                                                Thank you for your business!
+                                            </div>
+                                            <div className="border-t border-slate-300 pt-2 leading-snug text-slate-800">
+                                                <div className="font-semibold">Please send payment:</div>
+                                                <div>
+                                                    Jackson - Madison Co. Board of Education: Attn: Kelli Pierce, 310
+                                                    North Parkway Jackson, Tn. 38305
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <table className="w-[34%] border-collapse border border-slate-400 text-xs">
                                             <tbody>
                                                 <tr>
-                                                    <td className="border border-slate-400 px-2 py-1.5 font-medium">
-                                                        {invoiceNumber || '—'}
+                                                    <td className="border border-slate-400 px-3 py-1.5 font-bold bg-slate-100">
+                                                        SUBTOTAL
                                                     </td>
-                                                    <td className="border border-slate-400 px-2 py-1.5">
-                                                        {formatShortSlashDate(invoiceDate)}
+                                                    <td className="border border-slate-400 px-3 py-1.5 text-right font-semibold tabular-nums">
+                                                        {formatCurrency(pkt.grandTotal)}
                                                     </td>
-                                                </tr>
-                                                <tr className="bg-slate-100">
-                                                    <th className="border border-slate-400 px-2 py-1 text-left font-semibold">
-                                                        CUSTOMER ID
-                                                    </th>
-                                                    <th className="border border-slate-400 px-2 py-1 text-left font-semibold">
-                                                        TERMS
-                                                    </th>
                                                 </tr>
                                                 <tr>
-                                                    <td className="border border-slate-400 px-2 py-1.5">{customerId || '—'}</td>
-                                                    <td className="border border-slate-400 px-2 py-1.5">Net 30</td>
+                                                    <td className="border border-slate-400 px-3 py-2 font-extrabold bg-slate-200 text-sm">
+                                                        TOTAL
+                                                    </td>
+                                                    <td className="border border-slate-400 px-3 py-2 text-right font-extrabold tabular-nums text-sm">
+                                                        ${formatCurrency(pkt.grandTotal)}
+                                                    </td>
                                                 </tr>
                                             </tbody>
                                         </table>
                                     </div>
-                                </div>
-
-                                {/* BILL TO Block */}
-                                <div className="mt-4 mb-5 text-xs">
-                                    <div className="font-bold uppercase tracking-wider text-slate-600 mb-1">
-                                        BILL TO
-                                    </div>
-                                    <div className="text-sm font-bold uppercase text-slate-900">{pkt.school}</div>
-                                    {attnContact && (
-                                        <div className="uppercase text-slate-800">ATTN: {attnContact}</div>
-                                    )}
-                                    <div className="text-slate-600 mt-0.5">Billing Period: {periodLabel}</div>
-                                </div>
-
-                                {/* Main Line-Item Summary Table */}
-                                <table className="w-full border-collapse border border-slate-400 text-xs">
-                                    <thead>
-                                        <tr className="bg-slate-200 text-slate-900">
-                                            <th className="border border-slate-400 px-3 py-2 text-left font-bold">
-                                                DESCRIPTION
-                                            </th>
-                                            <th className="border border-slate-400 px-3 py-2 text-right font-bold w-20">
-                                                HOURS
-                                            </th>
-                                            <th className="border border-slate-400 px-3 py-2 text-right font-bold w-24">
-                                                RATE
-                                            </th>
-                                            <th className="border border-slate-400 px-3 py-2 text-right font-bold w-28">
-                                                AMOUNT
-                                            </th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {pkt.rows.map((row) => {
-                                            const driverFirstLast = formatFirstLastDriver(row.driver);
-                                            const descText = `${formatInvoiceLineDate(row.trip_date)} - Trip #${row.req_num} - ${driverFirstLast}, bus ${row.veh_num}`;
-
-                                            return (
-                                                <tr key={row.id || `${row.req_num}-${row.veh_num}-${row.driver}`}>
-                                                    <td className="border border-slate-400 px-3 py-1.5">{descText}</td>
-                                                    <td className="border border-slate-400 px-3 py-1.5 text-right tabular-nums">
-                                                        {row.hrs}
-                                                    </td>
-                                                    <td className="border border-slate-400 px-3 py-1.5 text-right tabular-nums">
-                                                        {formatCurrency(row.rate)}
-                                                    </td>
-                                                    <td className="border border-slate-400 px-3 py-1.5 text-right tabular-nums">
-                                                        {formatCurrency(row.lineTotal)}
-                                                    </td>
-                                                </tr>
-                                            );
-                                        })}
-                                    </tbody>
-                                </table>
-
-                                {/* Footer Note + Subtotal / Total Block */}
-                                <div className="mt-5 flex items-start justify-between gap-6 text-xs">
-                                    <div className="w-[62%] space-y-2.5">
-                                        <div className="italic font-medium text-slate-800">
-                                            Thank you for your business!
-                                        </div>
-                                        <div className="border-t border-slate-300 pt-2 leading-snug text-slate-800">
-                                            <div className="font-semibold">Please send payment:</div>
-                                            <div>
-                                                Jackson - Madison Co. Board of Education: Attn: Kelli Pierce, 310 North
-                                                Parkway Jackson, Tn. 38305
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    <table className="w-[34%] border-collapse border border-slate-400 text-xs">
-                                        <tbody>
-                                            <tr>
-                                                <td className="border border-slate-400 px-3 py-1.5 font-bold bg-slate-100">
-                                                    SUBTOTAL
-                                                </td>
-                                                <td className="border border-slate-400 px-3 py-1.5 text-right font-semibold tabular-nums">
-                                                    {formatCurrency(pkt.grandTotal)}
-                                                </td>
-                                            </tr>
-                                            <tr>
-                                                <td className="border border-slate-400 px-3 py-2 font-extrabold bg-slate-200 text-sm">
-                                                    TOTAL
-                                                </td>
-                                                <td className="border border-slate-400 px-3 py-2 text-right font-extrabold tabular-nums text-sm">
-                                                    ${formatCurrency(pkt.grandTotal)}
-                                                </td>
-                                            </tr>
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </section>
-
-                            {/* PAGE 2: DETAILED FIELD TRIP BACKUP */}
-                            {includeBackupPage && (
-                                <section className="invoice-page-break border-t-2 border-dashed border-slate-400 p-6 print:p-2">
-                                    <div className="flex items-center justify-between border-b border-slate-400 pb-3 mb-4">
-                                        <div className="flex items-center gap-3">
-                                            <img
-                                                src="/jmcsslogo.png"
-                                                alt="JMCSS Logo"
-                                                className="h-10 w-10 object-contain shrink-0"
-                                            />
-                                            <div>
-                                                <h3 className="text-sm font-bold text-slate-900">
-                                                    Detailed Field Trip Backup — {pkt.school}
-                                                </h3>
-                                                <div className="text-xs text-slate-600">
-                                                    Invoice Period: {periodLabel}
-                                                    {invoiceNumber ? ` • Invoice #${invoiceNumber}` : ''}
-                                                </div>
-                                            </div>
-                                        </div>
-                                        <div className="text-xs font-semibold text-slate-700">
-                                            Total Hours: {pkt.totalHours.toFixed(2)} hrs
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-4">
-                                        {pkt.tripBlocks.map((block) => (
-                                            <div
-                                                key={block.key}
-                                                className="rounded border border-slate-300 p-3 text-xs space-y-2 break-inside-avoid"
-                                            >
-                                                <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-900">
-                                                    <span>
-                                                        Trip Date: {formatShortSlashDate(block.trip_date)} &nbsp;|&nbsp; Req.
-                                                        #: {block.req_num}
-                                                    </span>
-                                                    <span>Trip Total: ${formatCurrency(block.blockTotal)}</span>
-                                                </div>
-
-                                                {block.description && (
-                                                    <div className="text-slate-800">
-                                                        <span className="font-semibold">Trip Description:</span>{' '}
-                                                        {block.description}
-                                                    </div>
-                                                )}
-
-                                                {(block.from_loc || block.to_loc) && (
-                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700">
-                                                        <div>
-                                                            <span className="font-semibold">From:</span> {block.from_loc || '—'}
-                                                        </div>
-                                                        <div>
-                                                            <span className="font-semibold">To:</span> {block.to_loc || '—'}
-                                                        </div>
-                                                    </div>
-                                                )}
-
-                                                <table className="w-full border-collapse border border-slate-300 mt-1">
-                                                    <thead>
-                                                        <tr className="bg-slate-100 text-slate-800">
-                                                            <th className="border border-slate-300 px-2 py-1 text-left">
-                                                                Veh. #
-                                                            </th>
-                                                            <th className="border border-slate-300 px-2 py-1 text-left">
-                                                                Driver
-                                                            </th>
-                                                            <th className="border border-slate-300 px-2 py-1 text-left">
-                                                                Veh. Type
-                                                            </th>
-                                                            <th className="border border-slate-300 px-2 py-1 text-right">
-                                                                Time
-                                                            </th>
-                                                            <th className="border border-slate-300 px-2 py-1 text-right">
-                                                                Rate/Hr
-                                                            </th>
-                                                            <th className="border border-slate-300 px-2 py-1 text-right">
-                                                                Total
-                                                            </th>
-                                                        </tr>
-                                                    </thead>
-                                                    <tbody>
-                                                        {block.items.map((item, idx) => (
-                                                            <tr key={item.id || idx}>
-                                                                <td className="border border-slate-300 px-2 py-1">{item.veh_num}</td>
-                                                                <td className="border border-slate-300 px-2 py-1">{item.driver}</td>
-                                                                <td className="border border-slate-300 px-2 py-1">
-                                                                    {item.veh_type || 'Bus'}
-                                                                </td>
-                                                                <td className="border border-slate-300 px-2 py-1 text-right tabular-nums">
-                                                                    {Number(item.time_hrs || 0).toFixed(2)}
-                                                                </td>
-                                                                <td className="border border-slate-300 px-2 py-1 text-right tabular-nums">
-                                                                    ${formatCurrency(item.rate_hr)}
-                                                                </td>
-                                                                <td className="border border-slate-300 px-2 py-1 text-right tabular-nums">
-                                                                    ${formatCurrency(item.lineTotal)}
-                                                                </td>
-                                                            </tr>
-                                                        ))}
-                                                    </tbody>
-                                                </table>
-                                            </div>
-                                        ))}
-                                    </div>
-
-                                    <div className="mt-5 flex justify-end border-t border-slate-400 pt-3 text-sm font-bold text-slate-900">
-                                        Grand Total: ${formatCurrency(pkt.grandTotal)}
-                                    </div>
                                 </section>
-                            )}
-                        </div>
-                    ))
+
+                                {/* PAGE 2: DETAILED FIELD TRIP BACKUP */}
+                                {includeBackupPage && (
+                                    <section className="invoice-page-break border-t-2 border-dashed border-slate-400 p-6 print:p-2">
+                                        <div className="flex items-center justify-between border-b border-slate-400 pb-3 mb-4">
+                                            <div className="flex items-center gap-3">
+                                                <img
+                                                    src="/jmcsslogo.png"
+                                                    alt="JMCSS Logo"
+                                                    className="h-10 w-10 object-contain shrink-0"
+                                                />
+                                                <div>
+                                                    <h3 className="text-sm font-bold text-slate-900">
+                                                        Detailed Field Trip Backup — {displaySchoolName}
+                                                    </h3>
+                                                    <div className="text-xs text-slate-600">
+                                                        Invoice Period: {periodLabel}
+                                                        {invoiceNumber ? ` • Invoice #${invoiceNumber}` : ''}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div className="text-xs font-semibold text-slate-700">
+                                                Total Hours: {pkt.totalHours.toFixed(2)} hrs
+                                            </div>
+                                        </div>
+
+                                        <div className="space-y-4">
+                                            {pkt.tripBlocks.map((block) => (
+                                                <div
+                                                    key={block.key}
+                                                    className="rounded border border-slate-300 p-3 text-xs space-y-2 break-inside-avoid"
+                                                >
+                                                    <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-900">
+                                                        <span>
+                                                            Trip Date: {formatShortSlashDate(block.trip_date)}{' '}
+                                                            &nbsp;|&nbsp; Req. #: {block.req_num}
+                                                        </span>
+                                                        <span>Trip Total: ${formatCurrency(block.blockTotal)}</span>
+                                                    </div>
+
+                                                    {block.description && (
+                                                        <div className="text-slate-800">
+                                                            <span className="font-semibold">Trip Description:</span>{' '}
+                                                            {block.description}
+                                                        </div>
+                                                    )}
+
+                                                    {(block.from_loc || block.to_loc) && (
+                                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-700">
+                                                            <div>
+                                                                <span className="font-semibold">From:</span>{' '}
+                                                                {block.from_loc || '—'}
+                                                            </div>
+                                                            <div>
+                                                                <span className="font-semibold">To:</span>{' '}
+                                                                {block.to_loc || '—'}
+                                                            </div>
+                                                        </div>
+                                                    )}
+
+                                                    <table className="w-full border-collapse border border-slate-300 mt-1">
+                                                        <thead>
+                                                            <tr className="bg-slate-100 text-slate-800">
+                                                                <th className="border border-slate-300 px-2 py-1 text-left">
+                                                                    Veh. #
+                                                                </th>
+                                                                <th className="border border-slate-300 px-2 py-1 text-left">
+                                                                    Driver
+                                                                </th>
+                                                                <th className="border border-slate-300 px-2 py-1 text-left">
+                                                                    Veh. Type
+                                                                </th>
+                                                                <th className="border border-slate-300 px-2 py-1 text-right">
+                                                                    Time
+                                                                </th>
+                                                                <th className="border border-slate-300 px-2 py-1 text-right">
+                                                                    Rate/Hr
+                                                                </th>
+                                                                <th className="border border-slate-300 px-2 py-1 text-right">
+                                                                    Total
+                                                                </th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            {block.items.map((item, idx) => (
+                                                                <tr key={item.id || idx}>
+                                                                    <td className="border border-slate-300 px-2 py-1">
+                                                                        {item.veh_num}
+                                                                    </td>
+                                                                    <td className="border border-slate-300 px-2 py-1">
+                                                                        {item.driver}
+                                                                    </td>
+                                                                    <td className="border border-slate-300 px-2 py-1">
+                                                                        {item.veh_type || 'Bus'}
+                                                                    </td>
+                                                                    <td className="border border-slate-300 px-2 py-1 text-right tabular-nums">
+                                                                        {Number(item.time_hrs || 0).toFixed(2)}
+                                                                    </td>
+                                                                    <td className="border border-slate-300 px-2 py-1 text-right tabular-nums">
+                                                                        ${formatCurrency(item.rate_hr)}
+                                                                    </td>
+                                                                    <td className="border border-slate-300 px-2 py-1 text-right tabular-nums">
+                                                                        ${formatCurrency(item.lineTotal)}
+                                                                    </td>
+                                                                </tr>
+                                                            ))}
+                                                        </tbody>
+                                                    </table>
+                                                </div>
+                                            ))}
+                                        </div>
+
+                                        <div className="mt-5 flex justify-end border-t border-slate-400 pt-3 text-sm font-bold text-slate-900">
+                                            Grand Total: ${formatCurrency(pkt.grandTotal)}
+                                        </div>
+                                    </section>
+                                )}
+                            </div>
+                        );
+                    })
                 )}
             </div>
         </div>
