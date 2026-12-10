@@ -18,7 +18,7 @@ export default function StipendTracker() {
     const [selectedStaffId, setSelectedStaffId] = useState('');
     const [effectiveDate, setEffectiveDate] = useState('');
     const [stipendRows, setStipendRows] = useState([
-        { stipendTypeId: '', quantity: 1, customRate: 18, mvStudentIds: [''] },
+        { stipendTypeId: '', quantity: 1, customRate: 18, mvSchoolId: '', mvStudentIds: [] },
     ]);
     const [hourlyRows, setHourlyRows] = useState([{ hoursWorked: '', hourlyRate: '', notes: '' }]);
 
@@ -30,6 +30,12 @@ export default function StipendTracker() {
     const [newStudentSchoolId, setNewStudentSchoolId] = useState('');
     const [newStudentZoneStatus, setNewStudentZoneStatus] = useState('Out-of-Zone');
     const [savingStudent, setSavingStudent] = useState(false);
+
+    // Backfill Link Student Modal State (for past unlinked MV records)
+    const [backfillStipend, setBackfillStipend] = useState(null);
+    const [backfillSchoolId, setBackfillSchoolId] = useState('');
+    const [backfillStudentIds, setBackfillStudentIds] = useState([]);
+    const [savingBackfill, setSavingBackfill] = useState(false);
 
     // Audit Modal State
     const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
@@ -66,7 +72,6 @@ export default function StipendTracker() {
                     supabase
                         .from('mckinney_vento_students')
                         .select('*')
-                        .eq('active', true)
                         .order('student_name', { ascending: true }),
                     supabase
                         .from('school_info')
@@ -150,10 +155,33 @@ export default function StipendTracker() {
         return map;
     }, [mvStudents]);
 
-    // Filter active Out-of-Zone students for the stipend dropdown
-    const outOfZoneStudents = useMemo(() => {
-        return mvStudents.filter((s) => s.zone_status === 'Out-of-Zone');
+    // Active Out-of-Zone students grouped by school_id
+    const outOfZoneBySchool = useMemo(() => {
+        const grouped = {};
+        mvStudents
+            .filter((s) => s.active && s.zone_status === 'Out-of-Zone')
+            .forEach((s) => {
+                const key = String(s.school_id);
+                if (!grouped[key]) grouped[key] = [];
+                grouped[key].push(s);
+            });
+        return grouped;
     }, [mvStudents]);
+
+    // Schools sorted with active student schools first, then remaining schools
+    const sortedMvSchools = useMemo(() => {
+        const withStudents = [];
+        const withoutStudents = [];
+        schools.forEach((sch) => {
+            const count = (outOfZoneBySchool[String(sch.id)] || []).length;
+            if (count > 0) {
+                withStudents.push({ ...sch, studentCount: count });
+            } else {
+                withoutStudents.push({ ...sch, studentCount: 0 });
+            }
+        });
+        return [...withStudents, ...withoutStudents];
+    }, [schools, outOfZoneBySchool]);
 
     // Helper to detect if a stipendTypeId is McKinney-Vento (ID 3)
     const isMcKinneyVentoType = (stipendTypeId) => {
@@ -179,7 +207,8 @@ export default function StipendTracker() {
                 ...updated[index],
                 stipendTypeId: value,
                 customRate: initialRate,
-                mvStudentIds: isMcKinneyVentoType(value) ? [''] : [],
+                mvSchoolId: '',
+                mvStudentIds: [],
             };
         } else {
             updated[index] = { ...updated[index], [field]: value };
@@ -187,40 +216,51 @@ export default function StipendTracker() {
         setStipendRows(updated);
     };
 
-    // Multi-student array handlers per stipend row
-    const handleStudentSelectChange = (rowIndex, studentSlotIndex, studentId) => {
+    // School selection handler: loads school's active Out-of-Zone students & auto-checks all of them
+    const handleMvSchoolChange = (rowIndex, schoolId) => {
         const updated = [...stipendRows];
-        const currentStudents = [...(updated[rowIndex].mvStudentIds || [''])];
-        currentStudents[studentSlotIndex] = studentId;
-        updated[rowIndex] = { ...updated[rowIndex], mvStudentIds: currentStudents };
-        setStipendRows(updated);
-    };
-
-    const handleAddStudentSlot = (rowIndex) => {
-        const updated = [...stipendRows];
-        const currentStudents = [...(updated[rowIndex].mvStudentIds || [])];
-        updated[rowIndex] = { ...updated[rowIndex], mvStudentIds: [...currentStudents, ''] };
-        setStipendRows(updated);
-    };
-
-    const handleRemoveStudentSlot = (rowIndex, studentSlotIndex) => {
-        const updated = [...stipendRows];
-        const currentStudents = (updated[rowIndex].mvStudentIds || []).filter(
-            (_, idx) => idx !== studentSlotIndex
-        );
+        const schoolStudents = schoolId ? outOfZoneBySchool[String(schoolId)] || [] : [];
         updated[rowIndex] = {
             ...updated[rowIndex],
-            mvStudentIds: currentStudents.length > 0 ? currentStudents : [''],
+            mvSchoolId: schoolId,
+            mvStudentIds: schoolStudents.map((s) => s.id),
+        };
+        setStipendRows(updated);
+    };
+
+    // Individual student checkbox toggle
+    const handleToggleStudentCheckbox = (rowIndex, studentId) => {
+        const updated = [...stipendRows];
+        const current = updated[rowIndex].mvStudentIds || [];
+        const exists = current.includes(studentId);
+        updated[rowIndex] = {
+            ...updated[rowIndex],
+            mvStudentIds: exists
+                ? current.filter((id) => id !== studentId)
+                : [...current, studentId],
+        };
+        setStipendRows(updated);
+    };
+
+    // Select all / clear all checkboxes for a row's selected school
+    const handleSelectAllSchoolStudents = (rowIndex, selectAll) => {
+        const updated = [...stipendRows];
+        const schoolId = updated[rowIndex].mvSchoolId;
+        const schoolStudents = schoolId ? outOfZoneBySchool[String(schoolId)] || [] : [];
+        updated[rowIndex] = {
+            ...updated[rowIndex],
+            mvStudentIds: selectAll ? schoolStudents.map((s) => s.id) : [],
         };
         setStipendRows(updated);
     };
 
     // Quick-Add McKinney-Vento Student Modal Handlers
     const openAddStudentModal = (rowIndex) => {
+        const preselectedSchool = stipendRows[rowIndex]?.mvSchoolId || '';
         setTargetRowIndex(rowIndex);
         setNewStudentName('');
         setNewStudentIdNumber('');
-        setNewStudentSchoolId('');
+        setNewStudentSchoolId(preselectedSchool);
         setNewStudentZoneStatus('Out-of-Zone');
         setIsAddStudentModalOpen(true);
     };
@@ -252,30 +292,99 @@ export default function StipendTracker() {
             return;
         }
 
-        // Update local state immediately and auto-assign to the active row if Out-of-Zone
         if (data) {
-            setMvStudents((prev) =>
-                [...prev, data].sort((a, b) => a.student_name.localeCompare(b.student_name))
+            const updatedStudents = [...mvStudents, data].sort((a, b) =>
+                a.student_name.localeCompare(b.student_name)
             );
+            setMvStudents(updatedStudents);
 
             if (targetRowIndex !== null && data.zone_status === 'Out-of-Zone') {
                 const updated = [...stipendRows];
-                const existingSlots = [...(updated[targetRowIndex].mvStudentIds || [])];
-                const emptySlotIdx = existingSlots.findIndex((id) => !id);
-                if (emptySlotIdx !== -1) {
-                    existingSlots[emptySlotIdx] = data.id;
+                const targetRow = updated[targetRowIndex];
+                const targetSchoolStr = String(data.school_id);
+
+                if (String(targetRow.mvSchoolId) === targetSchoolStr) {
+                    // Already viewing that school: append new student as checked
+                    updated[targetRowIndex] = {
+                        ...targetRow,
+                        mvStudentIds: [...new Set([...(targetRow.mvStudentIds || []), data.id])],
+                    };
                 } else {
-                    existingSlots.push(data.id);
+                    // Switch row to the new student's school and check all active Out-of-Zone students there
+                    const allForSchool = updatedStudents
+                        .filter(
+                            (s) =>
+                                s.active &&
+                                s.zone_status === 'Out-of-Zone' &&
+                                String(s.school_id) === targetSchoolStr
+                        )
+                        .map((s) => s.id);
+                    updated[targetRowIndex] = {
+                        ...targetRow,
+                        mvSchoolId: targetSchoolStr,
+                        mvStudentIds: allForSchool,
+                    };
                 }
-                updated[targetRowIndex] = {
-                    ...updated[targetRowIndex],
-                    mvStudentIds: existingSlots,
-                };
                 setStipendRows(updated);
             }
         }
 
         setIsAddStudentModalOpen(false);
+    }
+
+    // Backfill Historical McKinney-Vento Student Links (School -> Checkboxes)
+    const openBackfillModal = (item) => {
+        setBackfillStipend(item);
+        const existing = stipendStudentsMap[String(item.id)] || [];
+        if (existing.length > 0) {
+            const firstSt = mvStudentById[String(existing[0])];
+            setBackfillSchoolId(firstSt ? String(firstSt.school_id) : '');
+            setBackfillStudentIds(existing);
+        } else {
+            setBackfillSchoolId('');
+            setBackfillStudentIds([]);
+        }
+    };
+
+    const handleBackfillSchoolChange = (schoolId) => {
+        setBackfillSchoolId(schoolId);
+        if (!schoolId) {
+            setBackfillStudentIds([]);
+            return;
+        }
+        const schoolStudents = mvStudents.filter((s) => String(s.school_id) === String(schoolId));
+        setBackfillStudentIds(schoolStudents.map((s) => s.id));
+    };
+
+    async function handleSaveBackfill(e) {
+        e.preventDefault();
+        if (!backfillStipend) return;
+
+        const uniqueIds = [...new Set(backfillStudentIds.filter((id) => id !== ''))];
+        if (uniqueIds.length === 0) {
+            return alert('Check at least one student to link.');
+        }
+
+        setSavingBackfill(true);
+        try {
+            const rowsToInsert = uniqueIds.map((studentId) => ({
+                stipend_id: backfillStipend.id,
+                mv_student_id: studentId,
+            }));
+
+            const { error } = await supabase
+                .from('employee_stipend_students')
+                .insert(rowsToInsert);
+
+            if (error) throw error;
+
+            setBackfillStipend(null);
+            await fetchData();
+        } catch (err) {
+            alert(`Error linking student(s): ${err.message}`);
+        } finally {
+            setSavingBackfill(false);
+        }
     }
 
     async function handleSubmit(e) {
@@ -285,14 +394,14 @@ export default function StipendTracker() {
         const valid = stipendRows.filter((r) => r.stipendTypeId !== '');
         if (valid.length === 0) return alert('Please select at least one stipend type.');
 
-        // Enforce that every McKinney-Vento row has at least 1 valid student selected
+        // Enforce that every McKinney-Vento row has a school and at least 1 checked student
         for (let i = 0; i < valid.length; i++) {
             const row = valid[i];
             if (isMcKinneyVentoType(row.stipendTypeId)) {
                 const selectedIds = (row.mvStudentIds || []).filter((id) => id !== '');
                 if (selectedIds.length === 0) {
                     return alert(
-                        `Row ${i + 1}: McKinney-Vento stipends require at least one student to be selected before saving.`
+                        `Row ${i + 1}: Please select a school and check at least one McKinney-Vento student before saving.`
                     );
                 }
             }
@@ -320,7 +429,6 @@ export default function StipendTracker() {
             return;
         }
 
-        // Insert junction records for any McKinney-Vento rows
         const studentLinksToInsert = [];
         insertedStipends.forEach((savedStipend, idx) => {
             const sourceRow = valid[idx];
@@ -349,7 +457,9 @@ export default function StipendTracker() {
             }
         }
 
-        setStipendRows([{ stipendTypeId: '', quantity: 1, customRate: 18, mvStudentIds: [''] }]);
+        setStipendRows([
+            { stipendTypeId: '', quantity: 1, customRate: 18, mvSchoolId: '', mvStudentIds: [] },
+        ]);
         setEffectiveDate('');
         fetchData();
     }
@@ -390,6 +500,11 @@ export default function StipendTracker() {
     }
 
     async function handleDeleteStipend(item) {
+        if (item.invoiced) {
+            return alert(
+                `This stipend is locked under Invoice #${item.invoice_number || 'Invoiced'} and cannot be deleted.`
+            );
+        }
         const total = ((item.quantity || 0) * getEffectiveRate(item)).toFixed(2);
         if (!window.confirm(`Delete stipend for Staff ID ${item.staff_id}?`)) return;
         if (window.prompt(`SECURITY CHECK: Confirm total ($${total}):`) !== total) {
@@ -686,6 +801,11 @@ export default function StipendTracker() {
     const totalDollarAmount = stipendDollarTotal + hourlyDollarTotal;
     const auditMatrixRows = getAuditMatrixData();
 
+    // Students for Backfill modal's selected school
+    const backfillSchoolStudents = backfillSchoolId
+        ? mvStudents.filter((s) => String(s.school_id) === String(backfillSchoolId))
+        : [];
+
     return (
         <div className="text-slate-100">
             <style>{`
@@ -808,6 +928,150 @@ export default function StipendTracker() {
                                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
                                 >
                                     {savingStudent ? 'Saving...' : 'Save & Attach Student'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* Backfill Student Link Modal (Past Records: School -> Checkboxes) */}
+            {backfillStipend && (
+                <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
+                    <div className="bg-slate-900 border border-slate-700 rounded-xl p-6 max-w-md w-full shadow-2xl">
+                        <div className="flex items-center justify-between mb-3">
+                            <h3 className="text-base font-bold text-white">
+                                Link Student(s) to Past Stipend
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setBackfillStipend(null)}
+                                className="text-slate-400 hover:text-white text-lg cursor-pointer"
+                            >
+                                ✕
+                            </button>
+                        </div>
+                        <p className="text-xs text-slate-400 mb-4">
+                            Date:{' '}
+                            <span className="text-white font-semibold">
+                                {backfillStipend.effective_date}
+                            </span>{' '}
+                            • Driver:{' '}
+                            <span className="text-white font-semibold">
+                                {staffById[String(backfillStipend.staff_id)]
+                                    ? `${staffById[String(backfillStipend.staff_id)]['First Name']} ${staffById[String(backfillStipend.staff_id)]['Last Name']}`
+                                    : `Staff #${backfillStipend.staff_id}`}
+                            </span>
+                        </p>
+
+                        <form onSubmit={handleSaveBackfill} className="space-y-4">
+                            <div>
+                                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                                    Select School *
+                                </label>
+                                <select
+                                    value={backfillSchoolId}
+                                    onChange={(e) => handleBackfillSchoolChange(e.target.value)}
+                                    required
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white"
+                                >
+                                    <option value="">-- Select School --</option>
+                                    {schools.map((sch) => {
+                                        const count = mvStudents.filter(
+                                            (s) => String(s.school_id) === String(sch.id)
+                                        ).length;
+                                        return (
+                                            <option key={sch.id} value={sch.id}>
+                                                {sch.school_name} ({count} student{count === 1 ? '' : 's'})
+                                            </option>
+                                        );
+                                    })}
+                                </select>
+                            </div>
+
+                            {backfillSchoolId && (
+                                <div className="bg-slate-950 border border-slate-800 rounded-lg p-3">
+                                    <div className="flex items-center justify-between mb-2">
+                                        <span className="text-xs font-semibold text-amber-400">
+                                            Students ({backfillStudentIds.length} selected)
+                                        </span>
+                                        <div className="flex gap-2 text-[11px]">
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setBackfillStudentIds(
+                                                        backfillSchoolStudents.map((s) => s.id)
+                                                    )
+                                                }
+                                                className="text-sky-400 hover:underline cursor-pointer"
+                                            >
+                                                Select All
+                                            </button>
+                                            <span className="text-slate-600">|</span>
+                                            <button
+                                                type="button"
+                                                onClick={() => setBackfillStudentIds([])}
+                                                className="text-slate-400 hover:underline cursor-pointer"
+                                            >
+                                                Clear
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {backfillSchoolStudents.length === 0 ? (
+                                        <p className="text-xs text-slate-500 py-2">
+                                            No students assigned to this school.
+                                        </p>
+                                    ) : (
+                                        <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                                            {backfillSchoolStudents.map((st) => {
+                                                const checked = backfillStudentIds.includes(st.id);
+                                                return (
+                                                    <label
+                                                        key={st.id}
+                                                        className="flex items-center gap-2.5 px-2.5 py-1.5 rounded bg-slate-900/80 hover:bg-slate-800 cursor-pointer text-xs"
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={checked}
+                                                            onChange={() => {
+                                                                setBackfillStudentIds((prev) =>
+                                                                    prev.includes(st.id)
+                                                                        ? prev.filter((id) => id !== st.id)
+                                                                        : [...prev, st.id]
+                                                                );
+                                                            }}
+                                                            className="accent-amber-500 rounded cursor-pointer"
+                                                        />
+                                                        <span className="text-white font-medium flex-1">
+                                                            {st.student_name}
+                                                        </span>
+                                                        <span className="text-[10px] text-slate-400">
+                                                            {st.zone_status}
+                                                            {!st.active ? ' • Inactive' : ''}
+                                                        </span>
+                                                    </label>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                                <button
+                                    type="button"
+                                    onClick={() => setBackfillStipend(null)}
+                                    className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-lg cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingBackfill || backfillStudentIds.length === 0}
+                                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+                                >
+                                    {savingBackfill ? 'Linking...' : 'Save Student Link'}
                                 </button>
                             </div>
                         </form>
@@ -973,7 +1237,10 @@ export default function StipendTracker() {
 
                         {stipendRows.map((row, index) => {
                             const isMvRow = isMcKinneyVentoType(row.stipendTypeId);
-                            const selectedStudentIds = row.mvStudentIds || [''];
+                            const schoolStudents = row.mvSchoolId
+                                ? outOfZoneBySchool[String(row.mvSchoolId)] || []
+                                : [];
+                            const checkedIds = row.mvStudentIds || [];
 
                             return (
                                 <div
@@ -1025,81 +1292,118 @@ export default function StipendTracker() {
                                         )}
                                     </div>
 
-                                    {/* Conditional McKinney-Vento Student Selector */}
+                                    {/* Conditional McKinney-Vento School -> Checkbox Student Roster */}
                                     {isMvRow && (
                                         <div className="mt-3 pt-3 border-t border-slate-800">
-                                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                                                <span className="text-xs font-bold text-amber-400">
-                                                    McKinney-Vento Out-of-Zone Student(s) *
-                                                </span>
-                                                <div className="flex gap-2">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => openAddStudentModal(index)}
-                                                        className="px-2.5 py-1 bg-sky-700 hover:bg-sky-600 text-white text-xs font-semibold rounded cursor-pointer"
+                                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                                                <div className="flex flex-wrap items-center gap-2.5">
+                                                    <span className="text-xs font-bold text-amber-400">
+                                                        McKinney-Vento School *
+                                                    </span>
+                                                    <select
+                                                        value={row.mvSchoolId || ''}
+                                                        onChange={(e) =>
+                                                            handleMvSchoolChange(index, e.target.value)
+                                                        }
+                                                        required
+                                                        className="bg-slate-900 border border-amber-500/40 rounded-lg px-3 py-1.5 text-xs text-white min-w-64"
                                                     >
-                                                        + New Student
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => handleAddStudentSlot(index)}
-                                                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold rounded border border-amber-500/30 cursor-pointer"
-                                                    >
-                                                        + Add More Students
-                                                    </button>
+                                                        <option value="">
+                                                            -- Select School to Load Students --
+                                                        </option>
+                                                        {sortedMvSchools.map((sch) => (
+                                                            <option key={sch.id} value={sch.id}>
+                                                                {sch.school_name}
+                                                                {sch.studentCount > 0
+                                                                    ? ` (${sch.studentCount} active)`
+                                                                    : ' (0 active)'}
+                                                            </option>
+                                                        ))}
+                                                    </select>
                                                 </div>
+
+                                                <button
+                                                    type="button"
+                                                    onClick={() => openAddStudentModal(index)}
+                                                    className="px-2.5 py-1 bg-sky-700 hover:bg-sky-600 text-white text-xs font-semibold rounded cursor-pointer"
+                                                >
+                                                    + New Student
+                                                </button>
                                             </div>
 
-                                            <div className="space-y-2">
-                                                {selectedStudentIds.map((studentId, slotIdx) => (
-                                                    <div key={slotIdx} className="flex items-center gap-2">
-                                                        <select
-                                                            value={studentId}
-                                                            onChange={(e) =>
-                                                                handleStudentSelectChange(
-                                                                    index,
-                                                                    slotIdx,
-                                                                    e.target.value
-                                                                )
-                                                            }
-                                                            required
-                                                            className="flex-1 max-w-md bg-slate-900 border border-amber-500/40 rounded-lg px-3 py-1.5 text-xs text-white"
-                                                        >
-                                                            <option value="">
-                                                                -- Select Out-of-Zone Student #{slotIdx + 1} --
-                                                            </option>
-                                                            {outOfZoneStudents.map((st) => {
-                                                                const sch = schoolById[String(st.school_id)];
-                                                                const alreadyPickedElsewhere =
-                                                                    selectedStudentIds.includes(st.id) &&
-                                                                    st.id !== studentId;
-                                                                return (
-                                                                    <option
-                                                                        key={st.id}
-                                                                        value={st.id}
-                                                                        disabled={alreadyPickedElsewhere}
-                                                                    >
-                                                                        {st.student_name}
-                                                                        {sch ? ` — ${sch.school_name}` : ''}
-                                                                    </option>
-                                                                );
-                                                            })}
-                                                        </select>
-
-                                                        {selectedStudentIds.length > 1 && (
-                                                            <button
-                                                                type="button"
-                                                                onClick={() =>
-                                                                    handleRemoveStudentSlot(index, slotIdx)
-                                                                }
-                                                                className="text-xs text-red-400 hover:text-red-300 px-2 py-1 cursor-pointer"
-                                                            >
-                                                                ✕
-                                                            </button>
+                                            {row.mvSchoolId && (
+                                                <div className="bg-slate-900/90 border border-slate-800 rounded-lg p-3">
+                                                    <div className="flex items-center justify-between mb-2">
+                                                        <span className="text-[11px] font-semibold text-slate-300">
+                                                            Active Out-of-Zone Students ({checkedIds.length} of{' '}
+                                                            {schoolStudents.length} checked)
+                                                        </span>
+                                                        {schoolStudents.length > 0 && (
+                                                            <div className="flex items-center gap-2 text-[11px]">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        handleSelectAllSchoolStudents(index, true)
+                                                                    }
+                                                                    className="text-amber-400 hover:underline cursor-pointer"
+                                                                >
+                                                                    Check All
+                                                                </button>
+                                                                <span className="text-slate-600">|</span>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        handleSelectAllSchoolStudents(index, false)
+                                                                    }
+                                                                    className="text-slate-400 hover:underline cursor-pointer"
+                                                                >
+                                                                    Uncheck All
+                                                                </button>
+                                                            </div>
                                                         )}
                                                     </div>
-                                                ))}
-                                            </div>
+
+                                                    {schoolStudents.length === 0 ? (
+                                                        <p className="text-xs text-slate-400 py-1">
+                                                            No active Out-of-Zone students assigned to this school. Click{' '}
+                                                            <span className="text-sky-400 font-semibold">
+                                                                + New Student
+                                                            </span>{' '}
+                                                            to add one.
+                                                        </p>
+                                                    ) : (
+                                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                                            {schoolStudents.map((st) => {
+                                                                const isChecked = checkedIds.includes(st.id);
+                                                                return (
+                                                                    <label
+                                                                        key={st.id}
+                                                                        className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${isChecked
+                                                                                ? 'bg-amber-500/15 border-amber-500/40 text-white'
+                                                                                : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:border-slate-700'
+                                                                            }`}
+                                                                    >
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            checked={isChecked}
+                                                                            onChange={() =>
+                                                                                handleToggleStudentCheckbox(
+                                                                                    index,
+                                                                                    st.id
+                                                                                )
+                                                                            }
+                                                                            className="accent-amber-500 h-3.5 w-3.5 rounded cursor-pointer"
+                                                                        />
+                                                                        <span className="font-medium truncate">
+                                                                            {st.student_name}
+                                                                        </span>
+                                                                    </label>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
                                     )}
                                 </div>
@@ -1112,7 +1416,13 @@ export default function StipendTracker() {
                                 onClick={() =>
                                     setStipendRows([
                                         ...stipendRows,
-                                        { stipendTypeId: '', quantity: 1, customRate: 18, mvStudentIds: [''] },
+                                        {
+                                            stipendTypeId: '',
+                                            quantity: 1,
+                                            customRate: 18,
+                                            mvSchoolId: '',
+                                            mvStudentIds: [],
+                                        },
                                     ])
                                 }
                                 className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg cursor-pointer"
@@ -1307,6 +1617,8 @@ export default function StipendTracker() {
                                     const rate = getEffectiveRate(item);
                                     const totalPay = ((item.quantity || 0) * rate).toFixed(2);
                                     const linkedIds = stipendStudentsMap[String(item.id)] || [];
+                                    const isMvEntry = isMcKinneyVentoType(item.stipend_type_id);
+                                    const isLocked = Boolean(item.invoiced);
 
                                     return (
                                         <tr key={item.id} className="hover:bg-slate-800/40">
@@ -1339,6 +1651,17 @@ export default function StipendTracker() {
                                                         })}
                                                     </div>
                                                 )}
+                                                {isMvEntry && linkedIds.length === 0 && (
+                                                    <div className="mt-1">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => openBackfillModal(item)}
+                                                            className="no-print px-2 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 text-[11px] font-semibold cursor-pointer"
+                                                        >
+                                                            + Link Student
+                                                        </button>
+                                                    </div>
+                                                )}
                                             </td>
                                             <td className="py-2.5 px-3 text-slate-300">{item.effective_date}</td>
                                             <td className="py-2.5 px-3 text-center">{item.quantity}</td>
@@ -1346,13 +1669,31 @@ export default function StipendTracker() {
                                                 ${totalPay}
                                             </td>
                                             <td className="no-print py-2.5 px-3 text-center">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleDeleteStipend(item)}
-                                                    className="px-2.5 py-1 bg-red-600/80 hover:bg-red-600 text-white text-xs rounded cursor-pointer"
-                                                >
-                                                    Delete
-                                                </button>
+                                                {isLocked ? (
+                                                    <span
+                                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-semibold"
+                                                        title={
+                                                            item.invoiced_at
+                                                                ? `Invoiced on ${new Date(
+                                                                    item.invoiced_at
+                                                                ).toLocaleDateString()}`
+                                                                : 'Invoiced & Locked'
+                                                        }
+                                                    >
+                                                        Locked
+                                                        {item.invoice_number
+                                                            ? ` (${item.invoice_number})`
+                                                            : ''}
+                                                    </span>
+                                                ) : (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleDeleteStipend(item)}
+                                                        className="px-2.5 py-1 bg-red-600/80 hover:bg-red-600 text-white text-xs rounded cursor-pointer"
+                                                    >
+                                                        Delete
+                                                    </button>
+                                                )}
                                             </td>
                                         </tr>
                                     );

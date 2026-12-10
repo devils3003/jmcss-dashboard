@@ -3,6 +3,7 @@ import { supabase } from '../supabaseClient';
 
 export default function McKinneyVentoInvoiceGenerator() {
     const [loading, setLoading] = useState(true);
+    const [locking, setLocking] = useState(false);
     const [stipends, setStipends] = useState([]);
     const [staffMap, setStaffMap] = useState({});
     const [mvStudentMap, setMvStudentMap] = useState({});
@@ -19,6 +20,7 @@ export default function McKinneyVentoInvoiceGenerator() {
     const [useCustomRange, setUseCustomRange] = useState(false);
     const [customStart, setCustomStart] = useState('');
     const [customEnd, setCustomEnd] = useState('');
+    const [billingStatusFilter, setBillingStatusFilter] = useState('unbilled'); // 'unbilled' | 'invoiced' | 'all'
     const [billingRate, setBillingRate] = useState(10.0);
     const [invoiceNumber, setInvoiceNumber] = useState('');
     const [invoiceNotes, setInvoiceNotes] = useState(
@@ -109,19 +111,32 @@ export default function McKinneyVentoInvoiceGenerator() {
         }
     }
 
-    // Filter stipends for selected month or custom date range
+    // Filter stipends for selected month/range AND billing lock status
     const filteredEntries = useMemo(() => {
         return stipends.filter((item) => {
             const d = item.effective_date ? String(item.effective_date).trim() : '';
             if (!d) return false;
+
             if (useCustomRange) {
                 if (customStart && d < customStart) return false;
                 if (customEnd && d > customEnd) return false;
-                return true;
+            } else if (selectedMonth && !d.startsWith(selectedMonth)) {
+                return false;
             }
-            return selectedMonth ? d.startsWith(selectedMonth) : true;
+
+            const isInvoiced = Boolean(item.invoiced);
+            if (billingStatusFilter === 'unbilled' && isInvoiced) return false;
+            if (billingStatusFilter === 'invoiced' && !isInvoiced) return false;
+
+            return true;
         });
-    }, [stipends, selectedMonth, useCustomRange, customStart, customEnd]);
+    }, [stipends, selectedMonth, useCustomRange, customStart, customEnd, billingStatusFilter]);
+
+    // IDs of currently visible unbilled entries eligible for locking
+    const unbilledIds = useMemo(
+        () => filteredEntries.filter((item) => !item.invoiced).map((item) => item.id),
+        [filteredEntries]
+    );
 
     // Enrich each stipend row with resolved driver, student names, and school names
     const invoiceLines = useMemo(() => {
@@ -156,6 +171,8 @@ export default function McKinneyVentoInvoiceGenerator() {
                 quantity: qty,
                 rate,
                 lineTotal: qty * rate,
+                invoiced: Boolean(item.invoiced),
+                invoiceNumber: item.invoice_number || '',
             };
         });
     }, [filteredEntries, staffMap, stipendLinksMap, mvStudentMap, schoolMap, billingRate]);
@@ -200,6 +217,41 @@ export default function McKinneyVentoInvoiceGenerator() {
         const dateObj = new Date(yr, mo - 1, 1);
         return dateObj.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
     };
+
+    async function handleLockBatch() {
+        if (unbilledIds.length === 0) return;
+
+        const unbilledTotal = invoiceLines
+            .filter((l) => !l.invoiced)
+            .reduce((sum, l) => sum + l.lineTotal, 0);
+
+        const confirmed = window.confirm(
+            `Lock ${unbilledIds.length} stipend record(s) ($${unbilledTotal.toFixed(
+                2
+            )}) under Invoice #${invoiceNumber || 'MV-001'}?\n\nOnce locked, these entries will be protected from accidental edits and removed from the unbilled queue.`
+        );
+        if (!confirmed) return;
+
+        setLocking(true);
+        try {
+            const { error } = await supabase
+                .from('employee_stipends')
+                .update({
+                    invoiced: true,
+                    invoiced_at: new Date().toISOString(),
+                    invoice_number: invoiceNumber.trim() || null,
+                })
+                .in('id', unbilledIds);
+
+            if (error) throw error;
+            await fetchInvoiceData();
+        } catch (err) {
+            console.error('Error locking invoiced stipends:', err);
+            alert('Failed to lock batch: ' + (err.message || 'Unknown error'));
+        } finally {
+            setLocking(false);
+        }
+    }
 
     const todayFormatted = new Date().toLocaleDateString('en-US', {
         month: 'long',
@@ -264,25 +316,66 @@ export default function McKinneyVentoInvoiceGenerator() {
             <div className="no-print bg-slate-900 border border-slate-800 rounded-xl p-5 mb-6">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
                     <div>
-                        <h2 className="text-lg font-bold text-white">
-                            McKinney-Vento Transportation Invoice Generator
-                        </h2>
+                        <div className="flex items-center gap-2.5">
+                            <h2 className="text-lg font-bold text-white">
+                                McKinney-Vento Transportation Invoice Generator
+                            </h2>
+                            {billingStatusFilter === 'invoiced' && (
+                                <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                                    Viewing Locked History
+                                </span>
+                            )}
+                        </div>
                         <p className="text-xs text-slate-400">
                             Generates Federal Programs reimbursement invoice billed by stipend count ($
                             {Number(billingRate).toFixed(2)}/stipend).
                         </p>
                     </div>
-                    <button
-                        type="button"
-                        onClick={() => window.print()}
-                        disabled={invoiceLines.length === 0}
-                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-400 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer self-start sm:self-auto"
-                    >
-                        Print / Save Invoice PDF
-                    </button>
+
+                    <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+                        <button
+                            type="button"
+                            onClick={handleLockBatch}
+                            disabled={unbilledIds.length === 0 || locking}
+                            className="px-4 py-2 bg-amber-600 hover:bg-amber-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
+                            title={
+                                unbilledIds.length === 0
+                                    ? 'No unbilled records in current view to lock'
+                                    : `Lock ${unbilledIds.length} unbilled record(s) as invoiced`
+                            }
+                        >
+                            {locking
+                                ? 'Locking...'
+                                : `Mark Batch Invoiced & Lock (${unbilledIds.length})`}
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => window.print()}
+                            disabled={invoiceLines.length === 0}
+                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-400 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer"
+                        >
+                            Print / Save Invoice PDF
+                        </button>
+                    </div>
                 </div>
 
                 <div className="flex flex-wrap items-end gap-4">
+                    <div>
+                        <label className="block text-xs font-semibold text-slate-300 mb-1">
+                            Billing Status
+                        </label>
+                        <select
+                            value={billingStatusFilter}
+                            onChange={(e) => setBillingStatusFilter(e.target.value)}
+                            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white"
+                        >
+                            <option value="unbilled">Unbilled Only (Default)</option>
+                            <option value="invoiced">Already Invoiced (Locked)</option>
+                            <option value="all">All Records</option>
+                        </select>
+                    </div>
+
                     <div>
                         <label className="block text-xs font-semibold text-slate-300 mb-1">
                             Date Mode
@@ -457,7 +550,9 @@ export default function McKinneyVentoInvoiceGenerator() {
                 {/* Itemized Stipend Log Table */}
                 {invoiceLines.length === 0 ? (
                     <div className="py-10 text-center border border-dashed border-slate-300 rounded-lg text-sm text-slate-500">
-                        No McKinney-Vento stipends logged for {formatPeriodDisplay()}.
+                        {billingStatusFilter === 'unbilled'
+                            ? `No unbilled McKinney-Vento stipends found for ${formatPeriodDisplay()}.`
+                            : `No McKinney-Vento stipends logged for ${formatPeriodDisplay()}.`}
                     </div>
                 ) : (
                     <>
