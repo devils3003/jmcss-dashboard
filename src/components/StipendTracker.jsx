@@ -8,14 +8,28 @@ export default function StipendTracker() {
     const [stipendTypes, setStipendTypes] = useState([]);
     const [stipendsList, setStipendsList] = useState([]);
     const [hourlyList, setHourlyList] = useState([]);
+    const [mvStudents, setMvStudents] = useState([]);
+    const [schools, setSchools] = useState([]);
+    const [stipendStudentsMap, setStipendStudentsMap] = useState({});
     const [loading, setLoading] = useState(true);
 
     // Entry Mode & Form State
     const [entryMode, setEntryMode] = useState('stipend'); // 'stipend' | 'hourly'
     const [selectedStaffId, setSelectedStaffId] = useState('');
     const [effectiveDate, setEffectiveDate] = useState('');
-    const [stipendRows, setStipendRows] = useState([{ stipendTypeId: '', quantity: 1, customRate: 18 }]);
+    const [stipendRows, setStipendRows] = useState([
+        { stipendTypeId: '', quantity: 1, customRate: 18, mvStudentIds: [''] },
+    ]);
     const [hourlyRows, setHourlyRows] = useState([{ hoursWorked: '', hourlyRate: '', notes: '' }]);
+
+    // Quick-Add McKinney-Vento Student Modal State
+    const [isAddStudentModalOpen, setIsAddStudentModalOpen] = useState(false);
+    const [targetRowIndex, setTargetRowIndex] = useState(null);
+    const [newStudentName, setNewStudentName] = useState('');
+    const [newStudentIdNumber, setNewStudentIdNumber] = useState('');
+    const [newStudentSchoolId, setNewStudentSchoolId] = useState('');
+    const [newStudentZoneStatus, setNewStudentZoneStatus] = useState('Out-of-Zone');
+    const [savingStudent, setSavingStudent] = useState(false);
 
     // Audit Modal State
     const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
@@ -35,25 +49,39 @@ export default function StipendTracker() {
     async function fetchData() {
         setLoading(true);
         try {
-            const [empRes, typeRes, stipendRes, hourlyRes] = await Promise.all([
-                supabase.from('staff').select('*'),
-                supabase.from('stipend_types').select('*').order('id', { ascending: true }),
-                supabase
-                    .from('employee_stipends')
-                    .select('*')
-                    .order('effective_date', { ascending: false })
-                    .order('id', { ascending: false }),
-                supabase
-                    .from('hourly_entries')
-                    .select('*')
-                    .order('effective_date', { ascending: false })
-                    .order('id', { ascending: false }),
-            ]);
+            const [empRes, typeRes, stipendRes, hourlyRes, mvRes, schoolRes, linkRes] =
+                await Promise.all([
+                    supabase.from('staff').select('*'),
+                    supabase.from('stipend_types').select('*').order('id', { ascending: true }),
+                    supabase
+                        .from('employee_stipends')
+                        .select('*')
+                        .order('effective_date', { ascending: false })
+                        .order('id', { ascending: false }),
+                    supabase
+                        .from('hourly_entries')
+                        .select('*')
+                        .order('effective_date', { ascending: false })
+                        .order('id', { ascending: false }),
+                    supabase
+                        .from('mckinney_vento_students')
+                        .select('*')
+                        .eq('active', true)
+                        .order('student_name', { ascending: true }),
+                    supabase
+                        .from('school_info')
+                        .select('id, school_name, school_number')
+                        .order('school_name', { ascending: true }),
+                    supabase.from('employee_stipend_students').select('stipend_id, mv_student_id'),
+                ]);
 
             if (empRes.error) console.error('Staff fetch error:', empRes.error);
             if (typeRes.error) console.error('Stipend types fetch error:', typeRes.error);
             if (stipendRes.error) console.error('Employee stipends fetch error:', stipendRes.error);
             if (hourlyRes.error) console.error('Hourly entries fetch error:', hourlyRes.error);
+            if (mvRes.error) console.error('MV students fetch error:', mvRes.error);
+            if (schoolRes.error) console.error('School info fetch error:', schoolRes.error);
+            if (linkRes.error) console.error('Stipend student links fetch error:', linkRes.error);
 
             if (empRes.data) {
                 const sorted = [...empRes.data].sort((a, b) => {
@@ -70,6 +98,18 @@ export default function StipendTracker() {
             if (typeRes.data) setStipendTypes(typeRes.data);
             if (stipendRes.data) setStipendsList(stipendRes.data);
             if (hourlyRes.data) setHourlyList(hourlyRes.data);
+            if (mvRes.data) setMvStudents(mvRes.data);
+            if (schoolRes.data) setSchools(schoolRes.data);
+
+            if (linkRes.data) {
+                const map = {};
+                linkRes.data.forEach((row) => {
+                    const key = String(row.stipend_id);
+                    if (!map[key]) map[key] = [];
+                    map[key].push(row.mv_student_id);
+                });
+                setStipendStudentsMap(map);
+            }
         } catch (err) {
             console.error('Supabase fetch error:', err);
         } finally {
@@ -77,7 +117,7 @@ export default function StipendTracker() {
         }
     }
 
-    // Fast lookup maps for staff & stipend types
+    // Fast lookup maps
     const staffById = useMemo(() => {
         const map = {};
         employees.forEach((emp) => {
@@ -93,6 +133,35 @@ export default function StipendTracker() {
         });
         return map;
     }, [stipendTypes]);
+
+    const schoolById = useMemo(() => {
+        const map = {};
+        schools.forEach((s) => {
+            map[String(s.id)] = s;
+        });
+        return map;
+    }, [schools]);
+
+    const mvStudentById = useMemo(() => {
+        const map = {};
+        mvStudents.forEach((st) => {
+            map[String(st.id)] = st;
+        });
+        return map;
+    }, [mvStudents]);
+
+    // Filter active Out-of-Zone students for the stipend dropdown
+    const outOfZoneStudents = useMemo(() => {
+        return mvStudents.filter((s) => s.zone_status === 'Out-of-Zone');
+    }, [mvStudents]);
+
+    // Helper to detect if a stipendTypeId is McKinney-Vento (ID 3)
+    const isMcKinneyVentoType = (stipendTypeId) => {
+        if (!stipendTypeId) return false;
+        if (String(stipendTypeId) === '3') return true;
+        const typeObj = typeById[String(stipendTypeId)];
+        return Boolean(typeObj?.name?.toLowerCase().includes('mckinney'));
+    };
 
     const handleRowChange = (index, field, value) => {
         const updated = [...stipendRows];
@@ -110,6 +179,7 @@ export default function StipendTracker() {
                 ...updated[index],
                 stipendTypeId: value,
                 customRate: initialRate,
+                mvStudentIds: isMcKinneyVentoType(value) ? [''] : [],
             };
         } else {
             updated[index] = { ...updated[index], [field]: value };
@@ -117,12 +187,116 @@ export default function StipendTracker() {
         setStipendRows(updated);
     };
 
+    // Multi-student array handlers per stipend row
+    const handleStudentSelectChange = (rowIndex, studentSlotIndex, studentId) => {
+        const updated = [...stipendRows];
+        const currentStudents = [...(updated[rowIndex].mvStudentIds || [''])];
+        currentStudents[studentSlotIndex] = studentId;
+        updated[rowIndex] = { ...updated[rowIndex], mvStudentIds: currentStudents };
+        setStipendRows(updated);
+    };
+
+    const handleAddStudentSlot = (rowIndex) => {
+        const updated = [...stipendRows];
+        const currentStudents = [...(updated[rowIndex].mvStudentIds || [])];
+        updated[rowIndex] = { ...updated[rowIndex], mvStudentIds: [...currentStudents, ''] };
+        setStipendRows(updated);
+    };
+
+    const handleRemoveStudentSlot = (rowIndex, studentSlotIndex) => {
+        const updated = [...stipendRows];
+        const currentStudents = (updated[rowIndex].mvStudentIds || []).filter(
+            (_, idx) => idx !== studentSlotIndex
+        );
+        updated[rowIndex] = {
+            ...updated[rowIndex],
+            mvStudentIds: currentStudents.length > 0 ? currentStudents : [''],
+        };
+        setStipendRows(updated);
+    };
+
+    // Quick-Add McKinney-Vento Student Modal Handlers
+    const openAddStudentModal = (rowIndex) => {
+        setTargetRowIndex(rowIndex);
+        setNewStudentName('');
+        setNewStudentIdNumber('');
+        setNewStudentSchoolId('');
+        setNewStudentZoneStatus('Out-of-Zone');
+        setIsAddStudentModalOpen(true);
+    };
+
+    async function handleCreateMvStudent(e) {
+        e.preventDefault();
+        if (!newStudentName.trim()) return alert('Please enter the student name.');
+        if (!newStudentSchoolId) return alert('Please select the student’s school.');
+
+        setSavingStudent(true);
+        const payload = {
+            student_name: newStudentName.trim(),
+            student_id_number: newStudentIdNumber.trim() || null,
+            school_id: parseInt(newStudentSchoolId, 10),
+            zone_status: newStudentZoneStatus,
+            active: true,
+        };
+
+        const { data, error } = await supabase
+            .from('mckinney_vento_students')
+            .insert([payload])
+            .select()
+            .single();
+
+        setSavingStudent(false);
+
+        if (error) {
+            alert(`Error adding student: ${error.message}`);
+            return;
+        }
+
+        // Update local state immediately and auto-assign to the active row if Out-of-Zone
+        if (data) {
+            setMvStudents((prev) =>
+                [...prev, data].sort((a, b) => a.student_name.localeCompare(b.student_name))
+            );
+
+            if (targetRowIndex !== null && data.zone_status === 'Out-of-Zone') {
+                const updated = [...stipendRows];
+                const existingSlots = [...(updated[targetRowIndex].mvStudentIds || [])];
+                const emptySlotIdx = existingSlots.findIndex((id) => !id);
+                if (emptySlotIdx !== -1) {
+                    existingSlots[emptySlotIdx] = data.id;
+                } else {
+                    existingSlots.push(data.id);
+                }
+                updated[targetRowIndex] = {
+                    ...updated[targetRowIndex],
+                    mvStudentIds: existingSlots,
+                };
+                setStipendRows(updated);
+            }
+        }
+
+        setIsAddStudentModalOpen(false);
+    }
+
     async function handleSubmit(e) {
         e.preventDefault();
         if (!selectedStaffId || !effectiveDate) return alert('Select an employee and date.');
 
         const valid = stipendRows.filter((r) => r.stipendTypeId !== '');
         if (valid.length === 0) return alert('Please select at least one stipend type.');
+
+        // Enforce that every McKinney-Vento row has at least 1 valid student selected
+        for (let i = 0; i < valid.length; i++) {
+            const row = valid[i];
+            if (isMcKinneyVentoType(row.stipendTypeId)) {
+                const selectedIds = (row.mvStudentIds || []).filter((id) => id !== '');
+                if (selectedIds.length === 0) {
+                    return alert(
+                        `Row ${i + 1}: McKinney-Vento stipends require at least one student to be selected before saving.`
+                    );
+                }
+            }
+        }
 
         const insertData = valid.map((r) => {
             const typeObj = typeById[String(r.stipendTypeId)];
@@ -136,14 +310,48 @@ export default function StipendTracker() {
             };
         });
 
-        const { error } = await supabase.from('employee_stipends').insert(insertData);
+        const { data: insertedStipends, error } = await supabase
+            .from('employee_stipends')
+            .insert(insertData)
+            .select();
+
         if (error) {
             alert(`Database storage failed: ${error.message}`);
-        } else {
-            setStipendRows([{ stipendTypeId: '', quantity: 1, customRate: 18 }]);
-            setEffectiveDate('');
-            fetchData();
+            return;
         }
+
+        // Insert junction records for any McKinney-Vento rows
+        const studentLinksToInsert = [];
+        insertedStipends.forEach((savedStipend, idx) => {
+            const sourceRow = valid[idx];
+            if (sourceRow && isMcKinneyVentoType(sourceRow.stipendTypeId)) {
+                const uniqueStudentIds = [
+                    ...new Set((sourceRow.mvStudentIds || []).filter((id) => id !== '')),
+                ];
+                uniqueStudentIds.forEach((studentId) => {
+                    studentLinksToInsert.push({
+                        stipend_id: savedStipend.id,
+                        mv_student_id: studentId,
+                    });
+                });
+            }
+        });
+
+        if (studentLinksToInsert.length > 0) {
+            const { error: linkError } = await supabase
+                .from('employee_stipend_students')
+                .insert(studentLinksToInsert);
+
+            if (linkError) {
+                alert(
+                    `Stipend saved, but failed to attach McKinney-Vento students: ${linkError.message}`
+                );
+            }
+        }
+
+        setStipendRows([{ stipendTypeId: '', quantity: 1, customRate: 18, mvStudentIds: [''] }]);
+        setEffectiveDate('');
+        fetchData();
     }
 
     async function handleHourlySubmit(e) {
@@ -215,7 +423,6 @@ export default function StipendTracker() {
             setAuditEndDate('');
             return;
         }
-        // Parse YYYY-MM-DD in local time and add 13 days for a 14-day (2-week) inclusive pay period
         const [year, month, day] = newStart.split('-').map(Number);
         const endObj = new Date(year, month - 1, day + 13);
         const yyyy = endObj.getFullYear();
@@ -330,7 +537,6 @@ export default function StipendTracker() {
         xml += ` xmlns:x="urn:schemas-microsoft-com:office:excel"\n`;
         xml += ` xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">\n`;
 
-        // Cell Styles
         xml += ` <Styles>\n`;
         xml += `  <Style ss:ID="Default" ss:Name="Normal"><Font ss:FontName="Calibri" ss:Size="10"/></Style>\n`;
         xml += `  <Style ss:ID="Banner"><Font ss:FontName="Calibri" ss:Size="12" ss:Bold="1" ss:Color="#FFFFFF"/><Interior ss:Color="#0F172A" ss:Pattern="Solid"/><Alignment ss:Vertical="Center"/></Style>\n`;
@@ -347,21 +553,18 @@ export default function StipendTracker() {
         xml += ` <Worksheet ss:Name="Payroll Audit">\n`;
         xml += `  <Table>\n`;
 
-        // Explicit compact column widths so everything fits cleanly on 1 Landscape Letter page
-        xml += `   <Column ss:Width="58"/>\n`;  // Staff ID
-        xml += `   <Column ss:Width="145"/>\n`; // Employee Name
+        xml += `   <Column ss:Width="58"/>\n`;
+        xml += `   <Column ss:Width="145"/>\n`;
         stipendTypes.forEach(() => {
-            xml += `   <Column ss:Width="68"/>\n`; // Each Stipend Type column
+            xml += `   <Column ss:Width="68"/>\n`;
         });
-        xml += `   <Column ss:Width="72"/>\n`;  // Total Stipends
-        xml += `   <Column ss:Width="62"/>\n`;  // Total Hrs
+        xml += `   <Column ss:Width="72"/>\n`;
+        xml += `   <Column ss:Width="62"/>\n`;
 
-        // Row 1: Title Banner
         xml += `   <Row ss:Height="24">\n`;
         xml += `    <Cell ss:MergeAcross="${totalCols - 1}" ss:StyleID="Banner"><Data ss:Type="String">${escapeXml(`JMCSS Transportation Payroll Audit Matrix — ${periodLabel}`)}</Data></Cell>\n`;
         xml += `   </Row>\n`;
 
-        // Row 2: Column Headers
         xml += `   <Row ss:Height="26">\n`;
         xml += `    <Cell ss:StyleID="HeaderLeft"><Data ss:Type="String">Staff ID</Data></Cell>\n`;
         xml += `    <Cell ss:StyleID="HeaderLeft"><Data ss:Type="String">Employee Name</Data></Cell>\n`;
@@ -372,7 +575,6 @@ export default function StipendTracker() {
         xml += `    <Cell ss:StyleID="Header"><Data ss:Type="String">Total Hrs</Data></Cell>\n`;
         xml += `   </Row>\n`;
 
-        // Staff Data Rows
         matrixRows.forEach((row) => {
             const empName = `${row.lastName || ''}, ${row.firstName || ''}`.trim();
             const displayName = empName === ',' ? `Staff #${row.staffId}` : empName;
@@ -393,7 +595,6 @@ export default function StipendTracker() {
             xml += `   </Row>\n`;
         });
 
-        // Grand Totals Row
         xml += `   <Row ss:Height="22">\n`;
         xml += `    <Cell ss:MergeAcross="1" ss:StyleID="TotalLeft"><Data ss:Type="String">${escapeXml(`GRAND TOTALS (${matrixRows.length} Staff)`)}</Data></Cell>\n`;
         stipendTypes.forEach((type) => {
@@ -409,8 +610,6 @@ export default function StipendTracker() {
         xml += `   </Row>\n`;
 
         xml += `  </Table>\n`;
-
-        // Print & Page Setup: Landscape, Letter Paper, 0.25" Left/Right Margins, Fit to 1 Page Wide
         xml += `  <WorksheetOptions xmlns="urn:schemas-microsoft-com:office:excel">\n`;
         xml += `   <PageSetup>\n`;
         xml += `    <Layout x:Orientation="Landscape"/>\n`;
@@ -426,7 +625,6 @@ export default function StipendTracker() {
         xml += `    <FitHeight>0</FitHeight>\n`;
         xml += `   </Print>\n`;
         xml += `  </WorksheetOptions>\n`;
-
         xml += ` </Worksheet>\n`;
         xml += `</Workbook>`;
 
@@ -518,6 +716,105 @@ export default function StipendTracker() {
                 </button>
             </div>
 
+            {/* Quick-Add McKinney-Vento Student Modal */}
+            {isAddStudentModalOpen && (
+                <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
+                    <div className="bg-slate-900 border border-slate-700 rounded-xl p-6 max-w-md w-full shadow-2xl">
+                        <div className="flex items-center justify-between mb-4">
+                            <h3 className="text-base font-bold text-white">
+                                Add McKinney-Vento Student
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setIsAddStudentModalOpen(false)}
+                                className="text-slate-400 hover:text-white text-lg cursor-pointer"
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleCreateMvStudent} className="space-y-3">
+                            <div>
+                                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                                    Student Full Name *
+                                </label>
+                                <input
+                                    type="text"
+                                    value={newStudentName}
+                                    onChange={(e) => setNewStudentName(e.target.value)}
+                                    placeholder="Last, First (or First Last)"
+                                    required
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                                    PowerSchool / Student ID (Optional)
+                                </label>
+                                <input
+                                    type="text"
+                                    value={newStudentIdNumber}
+                                    onChange={(e) => setNewStudentIdNumber(e.target.value)}
+                                    placeholder="e.g. 123456"
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                                    School *
+                                </label>
+                                <select
+                                    value={newStudentSchoolId}
+                                    onChange={(e) => setNewStudentSchoolId(e.target.value)}
+                                    required
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                                >
+                                    <option value="">Select School</option>
+                                    {schools.map((s) => (
+                                        <option key={s.id} value={s.id}>
+                                            {s.school_name} ({s.school_number})
+                                        </option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                                    Zone Status *
+                                </label>
+                                <select
+                                    value={newStudentZoneStatus}
+                                    onChange={(e) => setNewStudentZoneStatus(e.target.value)}
+                                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                                >
+                                    <option value="Out-of-Zone">Out-of-Zone</option>
+                                    <option value="In-Zone">In-Zone</option>
+                                </select>
+                            </div>
+
+                            <div className="flex justify-end gap-2 pt-3">
+                                <button
+                                    type="button"
+                                    onClick={() => setIsAddStudentModalOpen(false)}
+                                    className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-lg cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={savingStudent}
+                                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-lg cursor-pointer disabled:opacity-50"
+                                >
+                                    {savingStudent ? 'Saving...' : 'Save & Attach Student'}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
             {/* Payroll Audit Matrix Modal */}
             {isAuditModalOpen && (
                 <div
@@ -594,7 +891,9 @@ export default function StipendTracker() {
 
                                         return (
                                             <tr key={row.staffId} className="hover:bg-slate-800/40">
-                                                <td className="p-2.5 font-mono font-bold text-slate-300">{row.staffId}</td>
+                                                <td className="p-2.5 font-mono font-bold text-slate-300">
+                                                    {row.staffId}
+                                                </td>
                                                 <td className="p-2.5 text-white">{formattedName}</td>
                                                 {stipendTypes.map((t) => {
                                                     const count = row.stipends[t.id] || 0;
@@ -672,54 +971,149 @@ export default function StipendTracker() {
                             />
                         </div>
 
-                        {stipendRows.map((row, index) => (
-                            <div key={index} className="flex flex-wrap gap-3 mb-3 items-center">
-                                <select
-                                    value={row.stipendTypeId}
-                                    onChange={(e) => handleRowChange(index, 'stipendTypeId', e.target.value)}
-                                    required
-                                    className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white min-w-50"
+                        {stipendRows.map((row, index) => {
+                            const isMvRow = isMcKinneyVentoType(row.stipendTypeId);
+                            const selectedStudentIds = row.mvStudentIds || [''];
+
+                            return (
+                                <div
+                                    key={index}
+                                    className="mb-3 p-3 rounded-lg bg-slate-950/60 border border-slate-800/80"
                                 >
-                                    <option value="">Select Stipend</option>
-                                    {stipendTypes.map((type) => (
-                                        <option key={type.id} value={type.id}>
-                                            {type.name}
-                                        </option>
-                                    ))}
-                                </select>
-                                <input
-                                    type="number"
-                                    min="1"
-                                    value={row.quantity}
-                                    onChange={(e) => handleRowChange(index, 'quantity', e.target.value)}
-                                    placeholder="Qty"
-                                    className="w-20 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-                                />
-                                <input
-                                    type="number"
-                                    step="0.01"
-                                    placeholder="Rate ($)"
-                                    value={row.customRate}
-                                    onChange={(e) => handleRowChange(index, 'customRate', e.target.value)}
-                                    className="w-32 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
-                                />
-                                {stipendRows.length > 1 && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setStipendRows(stipendRows.filter((_, i) => i !== index))}
-                                        className="text-xs text-red-400 hover:text-red-300 px-2 py-1 cursor-pointer"
-                                    >
-                                        Remove
-                                    </button>
-                                )}
-                            </div>
-                        ))}
+                                    <div className="flex flex-wrap gap-3 items-center">
+                                        <select
+                                            value={row.stipendTypeId}
+                                            onChange={(e) =>
+                                                handleRowChange(index, 'stipendTypeId', e.target.value)
+                                            }
+                                            required
+                                            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white min-w-50"
+                                        >
+                                            <option value="">Select Stipend</option>
+                                            {stipendTypes.map((type) => (
+                                                <option key={type.id} value={type.id}>
+                                                    {type.name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                        <input
+                                            type="number"
+                                            min="1"
+                                            value={row.quantity}
+                                            onChange={(e) => handleRowChange(index, 'quantity', e.target.value)}
+                                            placeholder="Qty"
+                                            className="w-20 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                                        />
+                                        <input
+                                            type="number"
+                                            step="0.01"
+                                            placeholder="Rate ($)"
+                                            value={row.customRate}
+                                            onChange={(e) => handleRowChange(index, 'customRate', e.target.value)}
+                                            className="w-32 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white"
+                                        />
+                                        {stipendRows.length > 1 && (
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    setStipendRows(stipendRows.filter((_, i) => i !== index))
+                                                }
+                                                className="text-xs text-red-400 hover:text-red-300 px-2 py-1 cursor-pointer"
+                                            >
+                                                Remove Row
+                                            </button>
+                                        )}
+                                    </div>
+
+                                    {/* Conditional McKinney-Vento Student Selector */}
+                                    {isMvRow && (
+                                        <div className="mt-3 pt-3 border-t border-slate-800">
+                                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                                <span className="text-xs font-bold text-amber-400">
+                                                    McKinney-Vento Out-of-Zone Student(s) *
+                                                </span>
+                                                <div className="flex gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openAddStudentModal(index)}
+                                                        className="px-2.5 py-1 bg-sky-700 hover:bg-sky-600 text-white text-xs font-semibold rounded cursor-pointer"
+                                                    >
+                                                        + New Student
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleAddStudentSlot(index)}
+                                                        className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-semibold rounded border border-amber-500/30 cursor-pointer"
+                                                    >
+                                                        + Add More Students
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            <div className="space-y-2">
+                                                {selectedStudentIds.map((studentId, slotIdx) => (
+                                                    <div key={slotIdx} className="flex items-center gap-2">
+                                                        <select
+                                                            value={studentId}
+                                                            onChange={(e) =>
+                                                                handleStudentSelectChange(
+                                                                    index,
+                                                                    slotIdx,
+                                                                    e.target.value
+                                                                )
+                                                            }
+                                                            required
+                                                            className="flex-1 max-w-md bg-slate-900 border border-amber-500/40 rounded-lg px-3 py-1.5 text-xs text-white"
+                                                        >
+                                                            <option value="">
+                                                                -- Select Out-of-Zone Student #{slotIdx + 1} --
+                                                            </option>
+                                                            {outOfZoneStudents.map((st) => {
+                                                                const sch = schoolById[String(st.school_id)];
+                                                                const alreadyPickedElsewhere =
+                                                                    selectedStudentIds.includes(st.id) &&
+                                                                    st.id !== studentId;
+                                                                return (
+                                                                    <option
+                                                                        key={st.id}
+                                                                        value={st.id}
+                                                                        disabled={alreadyPickedElsewhere}
+                                                                    >
+                                                                        {st.student_name}
+                                                                        {sch ? ` — ${sch.school_name}` : ''}
+                                                                    </option>
+                                                                );
+                                                            })}
+                                                        </select>
+
+                                                        {selectedStudentIds.length > 1 && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() =>
+                                                                    handleRemoveStudentSlot(index, slotIdx)
+                                                                }
+                                                                className="text-xs text-red-400 hover:text-red-300 px-2 py-1 cursor-pointer"
+                                                            >
+                                                                ✕
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
 
                         <div className="flex flex-wrap gap-3 mt-4">
                             <button
                                 type="button"
                                 onClick={() =>
-                                    setStipendRows([...stipendRows, { stipendTypeId: '', quantity: 1, customRate: 18 }])
+                                    setStipendRows([
+                                        ...stipendRows,
+                                        { stipendTypeId: '', quantity: 1, customRate: 18, mvStudentIds: [''] },
+                                    ])
                                 }
                                 className="px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-lg cursor-pointer"
                             >
@@ -912,6 +1306,7 @@ export default function StipendTracker() {
                                     const typeObj = typeById[String(item.stipend_type_id)];
                                     const rate = getEffectiveRate(item);
                                     const totalPay = ((item.quantity || 0) * rate).toFixed(2);
+                                    const linkedIds = stipendStudentsMap[String(item.id)] || [];
 
                                     return (
                                         <tr key={item.id} className="hover:bg-slate-800/40">
@@ -919,10 +1314,31 @@ export default function StipendTracker() {
                                                 {item.staff_id}
                                             </td>
                                             <td className="py-2.5 px-3 font-medium text-white">
-                                                {emp ? `${emp['First Name']} ${emp['Last Name']}` : `Staff #${item.staff_id}`}
+                                                {emp
+                                                    ? `${emp['First Name']} ${emp['Last Name']}`
+                                                    : `Staff #${item.staff_id}`}
                                             </td>
                                             <td className="py-2.5 px-3 text-slate-300">
-                                                {typeObj ? typeObj.name : `Type #${item.stipend_type_id}`}
+                                                <div>{typeObj ? typeObj.name : `Type #${item.stipend_type_id}`}</div>
+                                                {linkedIds.length > 0 && (
+                                                    <div className="flex flex-wrap gap-1 mt-1">
+                                                        {linkedIds.map((sid) => {
+                                                            const st = mvStudentById[String(sid)];
+                                                            const sch = st
+                                                                ? schoolById[String(st.school_id)]
+                                                                : null;
+                                                            return (
+                                                                <span
+                                                                    key={sid}
+                                                                    className="inline-block px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px]"
+                                                                >
+                                                                    {st ? st.student_name : 'MV Student'}
+                                                                    {sch ? ` (${sch.school_name})` : ''}
+                                                                </span>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                )}
                                             </td>
                                             <td className="py-2.5 px-3 text-slate-300">{item.effective_date}</td>
                                             <td className="py-2.5 px-3 text-center">{item.quantity}</td>
@@ -977,7 +1393,9 @@ export default function StipendTracker() {
                                 ) : (
                                     filteredHourly.map((item) => {
                                         const emp = staffById[String(item.staff_id)];
-                                        const totalPay = ((item.hours_worked || 0) * (item.hourly_rate || 0)).toFixed(2);
+                                        const totalPay = (
+                                            (item.hours_worked || 0) * (item.hourly_rate || 0)
+                                        ).toFixed(2);
                                         return (
                                             <tr key={item.id} className="hover:bg-slate-800/40">
                                                 <td className="py-2.5 px-3 font-mono text-xs text-slate-400">
@@ -996,7 +1414,9 @@ export default function StipendTracker() {
                                                 <td className="py-2.5 px-3 text-right font-bold text-emerald-400">
                                                     ${totalPay}
                                                 </td>
-                                                <td className="py-2.5 px-3 text-xs text-slate-400">{item.notes || '-'}</td>
+                                                <td className="py-2.5 px-3 text-xs text-slate-400">
+                                                    {item.notes || '-'}
+                                                </td>
                                                 <td className="no-print py-2.5 px-3 text-center">
                                                     <button
                                                         type="button"

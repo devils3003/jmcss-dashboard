@@ -4,6 +4,7 @@ import AbsenceForm from '../AbsenceForm';
 import AbsenceReport from '../components/AbsenceReport';
 import StipendTracker from '../components/StipendTracker';
 import FieldTripInvoiceGenerator from '../components/FieldTripInvoiceGenerator';
+import McKinneyVentoInvoiceGenerator from '../components/McKinneyVentoInvoiceGenerator';
 
 export default function StaffPage() {
     const [searchParams, setSearchParams] = useSearchParams();
@@ -14,6 +15,7 @@ export default function StaffPage() {
         { id: 'report', label: 'Absenteeism Report' },
         { id: 'stipends', label: 'Stipend & Hourly Tracker' },
         { id: 'invoices', label: 'Field Trip Invoicing' },
+        { id: 'mckinney-vento', label: 'McKinney Vento Invoicing' },
     ];
     useEffect(() => {
         document.title = 'Staff, Absenteeism & Stipends';
@@ -51,6 +53,7 @@ export default function StaffPage() {
                 {activeTab === 'report' && <AbsenceReport />}
                 {activeTab === 'stipends' && <StipendTracker />}
                 {activeTab === 'invoices' && <FieldTripInvoiceGenerator />}
+                {activeTab === 'mckinney-vento' && <McKinneyVentoInvoiceGenerator />}
             </div>
         </div>
     );
