@@ -836,15 +836,45 @@ export default function StipendTracker() {
     return (
         <div className="text-slate-100">
             <style>{`
-        @media print {
-          @page { margin: 0.5in; }
-          body, html { background-color: #ffffff !important; color: #000000 !important; }
-          header, .no-print, button, input, select { display: none !important; }
-          table { background-color: #ffffff !important; border: 1px solid #000000 !important; width: 100% !important; border-collapse: collapse !important; }
-          th { background-color: #f2f2f2 !important; color: #000000 !important; border-bottom: 2px solid #000000 !important; padding: 6px !important; }
-          td { color: #000000 !important; border-bottom: 1px solid #dddddd !important; padding: 6px !important; }
+    @media print {
+        @page { margin: 0.4in; }
+        html, body, #root, #root > div, main {
+            background: #ffffff !important;
+            background-color: #ffffff !important;
+            color: #000000 !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            min-height: 0 !important;
         }
-      `}</style>
+        header, .no-print, button, input, select {
+            display: none !important;
+        }
+        /* Strip dark backdrop & padding from the McKinney-Vento invoice modal */
+        .mv-invoice-modal {
+            position: static !important;
+            inset: auto !important;
+            background: #ffffff !important;
+            background-color: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            display: block !important;
+            overflow: visible !important;
+        }
+        .mv-invoice-sheet {
+            background: #ffffff !important;
+            box-shadow: none !important;
+            border: none !important;
+            border-radius: 0 !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            max-width: 100% !important;
+            width: 100% !important;
+        }
+        table { background-color: #ffffff !important; border: 1px solid #cbd5e1 !important; }
+        th { background-color: #f1f5f9 !important; color: #000000 !important; }
+        td { color: #000000 !important; border-bottom: 1px solid #e2e8f0 !important; }
+    }
+`}</style>
 
             {/* Top Action Bar */}
             <div className="no-print flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">

@@ -268,30 +268,40 @@ export default function McKinneyVentoInvoiceGenerator() {
     }
 
     return (
-        <div className="text-slate-100">
+        <div className="text-slate-100 print:bg-white print:text-black">
             <style>{`
         @media print {
           @page {
             size: letter portrait;
-            margin: 0.45in;
+            margin: 0.4in;
           }
-          body, html {
+          html, body {
+            background: #ffffff !important;
             background-color: #ffffff !important;
-            color: #000000 !important;
             margin: 0 !important;
             padding: 0 !important;
           }
-          header, nav, .no-print {
-            display: none !important;
+          body * {
+            visibility: hidden !important;
+          }
+          .mv-invoice-sheet,
+          .mv-invoice-sheet * {
+            visibility: visible !important;
           }
           .mv-invoice-sheet {
+            position: absolute !important;
+            left: 0 !important;
+            top: 0 !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            background: #ffffff !important;
             background-color: #ffffff !important;
             color: #000000 !important;
             border: none !important;
+            border-radius: 0 !important;
             box-shadow: none !important;
             padding: 0 !important;
-            max-width: 100% !important;
-            width: 100% !important;
+            margin: 0 !important;
           }
           .mv-invoice-sheet * {
             color: #000000 !important;
@@ -471,7 +481,7 @@ export default function McKinneyVentoInvoiceGenerator() {
             {/* Printable White Invoice Sheet */}
             <div className="mv-invoice-sheet bg-white text-slate-900 rounded-xl shadow-xl p-8 max-w-4xl mx-auto border border-slate-200">
                 {/* Header */}
-                <div className="flex items-start justify-between border-b-2 border-slate-800 pb-5 mb-6">
+                <div className="flex items-start justify-between gap-4 border-b-2 border-slate-800 pb-5 mb-6">
                     <div className="flex items-center gap-4">
                         <img
                             src="/jmcsslogo.png"
@@ -491,8 +501,8 @@ export default function McKinneyVentoInvoiceGenerator() {
                         </div>
                     </div>
 
-                    <div className="text-right">
-                        <span className="inline-block px-3 py-1 bg-slate-900 text-white text-xs font-bold uppercase tracking-wider rounded mb-2">
+                    <div className="text-right shrink-0 whitespace-nowrap">
+                        <span className="print-header-bg inline-block px-3 py-1 bg-slate-900 text-white print:bg-slate-100 print:text-slate-900 print:border print:border-slate-400 text-xs font-bold uppercase tracking-wider rounded mb-2">
                             Departmental Invoice
                         </span>
                         <p className="text-xs text-slate-600">
